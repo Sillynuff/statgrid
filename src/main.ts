@@ -260,19 +260,11 @@ export class App {
         focus: () => { this.world.focusTile(...hexCenter(n.i, n.j), 35); this.select({ node: n }); },
       });
     });
-    g.on('winterWarning', ({ deficit, early }: { deficit: number; early: boolean }) => {
+    g.on('winterWarning', ({ early, advice }: { deficit: number; early: boolean; advice: { what: string; why: string; todo: string } }) => {
       this.hud.flashStat('balance');
-      const rf = Math.round(riverFlow(4) * 100);
-      const weeks = PLANTS.river.buildWeeks;
-      const per = g.riverWinterMW(0.55);
-      const plants = Math.max(1, Math.ceil(deficit / Math.max(0.1, per)));
       this.card({
         key: `winter-${g.year}`, icon: '❄️', title: early ? 'Planlegg for vinteren' : 'Vinteren nærmer seg', kind: 'bad',
-        what: `Prognosen viser et underskudd på rundt <b>${Math.ceil(deficit)} MW</b> i vinter – også når det du allerede bygger er ferdig.`,
-        why: `Om vinteren bruker folk opptil 30 % mer strøm til lys og varme, samtidig som elvene fryser. Et elvekraftverk gir da bare rundt ${rf} % av kapasiteten – omtrent <b>${per.toFixed(1).replace('.', ',')} MW</b> for et godt fall.`,
-        todo: early
-          ? `Bygg omtrent <b>${plants} elvekraftverk til</b> nå. De tar ${weeks} uker og står klare før frosten hvis du starter med en gang.${g.isUnlockedPlant('reservoir') ? ' Et magasinkraftverk kan spare vårflommen til vinteren.' : ''} Følg med på <b>📈 Kraftbalanse</b> i panelet til høyre.`
-          : `Bygg mer produksjon nå – et elvekraftverk tar ${weeks} uker å bygge${g.isUnlockedPlant('reservoir') ? ', og et magasinkraftverk kan spare vårflommen til vinteren' : ''}. Følg med på <b>📈 Kraftbalanse</b> i panelet til høyre.`,
+        what: advice.what, why: advice.why, todo: advice.todo,
       });
     });
     g.on('climate', (type: string) => {

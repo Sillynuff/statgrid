@@ -216,14 +216,26 @@ function boardSteps(tut: Tutorial): Step[] {
     {
       text: (a) => {
         const g = a.game;
+        const rivers = g.state.nodes.filter((n) => n.ptype === 'river' && n.progress >= 1);
+        const spare = rivers.reduce((s, n) => s + g.plantStatus(n).spare, 0);
+        return '💡 <b>Begge byene har strøm!</b><br><br>Strøm kan ikke lagres i nettet. Kraftverkene produserer derfor bare <b>like mye som byene bruker akkurat nå</b>, '
+          + 'og de med kortest vei til forbrukerne kjøres først.'
+          + (spare > 0.05 ? ` Akkurat nå har kraftverkene dine <b>${nf(spare)} MW</b> ledig. Det står i <b>reserve</b> til forbruket øker.` : ' Akkurat nå trengs alt kraftverkene dine kan gi.')
+          + '<br><br>Klikk på et av <b>kraftverkene</b> for å se hvor mye det produserer, og hvor mye det har ledig.';
+      },
+      onEnter: (a) => { a.game.state.flags.reserveExplained = true; sfx.objective(); },
+      done: (a) => a.selection?.node?.kind === 'plant',
+    },
+    {
+      text: (a) => {
+        const g = a.game;
         const need = ['kongsberg', 'skien'].reduce((s, r) => { const n = g.nodeByRef(r); return s + (n ? g.consumerDemand(n, 4) : 0); }, 0);
         const rivers = g.state.nodes.filter((n) => n.ptype === 'river');
         const winter = rivers.reduce((s, n) => s + g.riverWinterMW(n.quality ?? 0.6), 0);
-        return '💡 <b>Begge byene har strøm!</b><br><br>Men vinteren kommer. Da fryser elvene, og elvekraftverkene dine gir bare rundt '
+        return 'Reserven er nyttig, for <b>vinteren kommer</b>. Da fryser elvene, og elvekraftverkene dine gir bare rundt '
           + `<b>${nf(winter)} MW</b>, mens byene trenger <b>${nf(need)} MW</b>.<br><br>`
           + 'Et <b>magasinkraftverk</b> (<span class="kbd">2</span>) i fjellet samler vann fra snøsmeltingen om våren og bruker det om vinteren. Velg det, bygg ved en av de lysende ringene og koble det til nettet med en linje.';
       },
-      onEnter: () => sfx.objective(),
       target: () => app.hud.toolButton('plant:reservoir'),
       done: (a) => { const r = reservoir(a); return !!r && a.game.linesOf(r.id).length > 0; },
     },
@@ -233,7 +245,7 @@ function boardSteps(tut: Tutorial): Step[] {
       done: (a) => { const r = reservoir(a); return !!r && r.progress >= 1 && isWinter(a); },
     },
     {
-      text: '❄️ <b>Vinteren er her.</b> Elvene gir lite, men magasinet tapper av vannet det sparte i sommer, så byene holder lyset.<br><br>Slik henger det sammen: <b>elvekraft</b> er billig, men varierer med årstiden. <b>Magasiner</b> jevner ut. <b>Linjene</b> binder alt sammen i ett nett.',
+      text: '❄️ <b>Vinteren er her.</b> Elvene gir lite, men magasinet tapper av vannet det sparte i sommer, så byene holder lyset.<br><br>Slik henger det sammen: <b>elvekraft</b> er billig, men varierer med årstiden. <b>Magasiner</b> jevner ut, og sparer vannet når det er nok annen kraft. <b>Linjene</b> binder alt sammen i ett nett, og det produseres aldri mer enn det som brukes.',
       button: 'Fullfør opplæringen',
       onEnter: (a) => { a.setSpeed(0); sfx.objective(); },
     },

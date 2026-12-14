@@ -7,6 +7,14 @@ import { sfx, muted, setMuted } from '../audio';
 import { CITIES } from '../data/geo';
 import { popAt } from '../sim/config';
 
+/** Forklaring i panelet når et kraftverk ikke går for fullt */
+const PLANT_STATUS_HELP: Partial<Record<string, string>> = {
+  reserve: '💤 Forbruket er allerede dekket. Strøm kan ikke lagres i nettet, så det produseres bare like mye som brukes akkurat nå. Kraftverkene med kortest vei og lavest kostnad kjøres først, resten står i reserve til forbruket øker, for eksempel om vinteren eller når du kobler til flere byer.',
+  saving: '💧 Magasinet sparer vann når det er nok annen kraft. Vannet er verdt mer senere, når elvene fryser og forbruket er høyt om vinteren.',
+  lines: '⚠️ Kraftverket kunne levert mer, men linjene ut herfra er fulle. Bygg en linje til, eller oppgrader til høyere spenning.',
+  nofuel: 'Kraftverket har ingenting å produsere fra akkurat nå. Det kommer tilbake når forholdene endrer seg.',
+};
+
 const PLANT_ORDER: PlantType[] = ['river', 'reservoir', 'wind', 'offshore', 'solar', 'gas'];
 
 export class HUD {
@@ -46,13 +54,14 @@ export class HUD {
     this.els.moneyDelta = h('span', { class: 'delta' });
     this.els.storageBar = h('i');
     this.els.omdBar = h('i');
+    this.els.relWhy = h('span', { class: 'delta' });
     const top = h('header', { id: 'topbar' },
       h('div', { class: 'brand' }, 'STATGRID'),
       h('div', { class: 'datebox' }, (this.els.date = h('div', { class: 'd' })), (this.els.season = h('div', { class: 's' }))),
       h('div', { class: 'speed' }, ...speedBtns),
       stat('money', '💰', 'Kasse (MNOK)', this.els.moneyDelta, 'Penger til nye investeringer. Inntekter: levert strøm og eksport. Utgifter: drift, import, brensel og avbruddskostnader (KILE).'),
       stat('balance', '⚡', 'Produksjon / forbruk', undefined, 'Produsert effekt mot etterspurt effekt hos kunder koblet til nettet.'),
-      stat('rel', '🛡️', 'Leveringssikkerhet', undefined, 'Andel av forbruket hos tilkoblede kunder som faktisk er levert i dette kapittelet.'),
+      stat('rel', '🛡️', 'Leveringssikkerhet', this.els.relWhy, 'Andel av forbruket hos tilkoblede kunder som faktisk er levert i dette kapittelet.'),
       stat('storage', '💧', 'Magasinfylling', h('div', { class: 'minibar' }, this.els.storageBar), 'Hvor fulle vannmagasinene er. Fylles under snøsmeltingen i mai–juni, tappes om vinteren.'),
       stat('omd', '🙂', 'Omdømme', h('div', { class: 'minibar' }, this.els.omdBar), 'Folkets tillit. Strømbrudd og naturinngrep trekker ned. Lavt omdømme gjør konsesjoner dyrere.'),
       h('div', { class: 'spacer' }),
@@ -223,6 +232,19 @@ export class HUD {
     const rel = g.reliability();
     this.els.rel.textContent = `${(rel * 100).toFixed(1).replace('.', ',')} %`;
     this.els.rel.style.color = rel >= 0.995 ? 'var(--good)' : rel >= 0.97 ? 'var(--warn)' : 'var(--bad)';
+    // Kort forklaring på hva som har trukket ned, så spilleren vet hva som må gjøres
+    const why = g.shortfallCauses();
+    const pct = (x: number) => `${(x * 100).toFixed(1).replace('.', ',')} %`;
+    let whyTxt = '', whyTitle = 'Andel av forbruket hos tilkoblede kunder som faktisk er levert i dette kapittelet.';
+    if (why.gen + why.lines > 0.004) {
+      const lines = why.lines > why.gen;
+      whyTxt = lines ? '🔗 kraften kommer ikke fram' : why.winter > why.gen * 0.6 ? '❄️ for lite kraft om vinteren' : '⚡ for lite kraft';
+      whyTitle += `\n\nDet som manglet i kapittelet:\n• ${pct(why.gen)} fordi det ikke fantes nok produksjon${why.winter > 0.001 ? ` (${pct(why.winter)} om vinteren)` : ''}\n• ${pct(why.lines)} fordi kraften ikke kom fram: kraftverk andre steder hadde ledig kapasitet, men linjene var fulle eller nettene ikke koblet sammen`;
+      whyTitle += lines ? '\n\nKoble sammen nettene, eller trykk «Belastning» nederst for å se hvilke linjer som er fulle.' : '\n\nSe prognosen til høyre for å se når det mangler, og hvorfor.';
+    }
+    this.els.relWhy.textContent = whyTxt;
+    this.els.relWhy.className = 'delta neg';
+    (this.els.rel.closest('.stat') as HTMLElement).title = whyTitle;
     const sl = T.storageMax > 0 ? T.storage / T.storageMax : 0;
     this.els.storage.textContent = T.storageMax > 0 ? `${Math.round(sl * 100)} %` : '–';
     this.els.storageBar.style.width = `${sl * 100}%`;
@@ -372,10 +394,17 @@ export class HUD {
       } else if (n.kind === 'plant') {
         const s = PLANTS[n.ptype!];
         const building = n.progress < 1;
-        html = `<div class="head"><span class="big">${s.icon}</span><div><h3>${esc(s.name)}</h3><span class="pill ${building ? 'warn' : (n.out ?? 0) > 0.01 ? 'ok' : 'info'}">${building ? `Under bygging ${Math.round(n.progress * 100)} %` : (n.out ?? 0) > 0.01 ? 'I drift' : 'Står stille'}</span></div></div>`;
+        const ps = g.plantStatus(n);
+        const pill = building ? 'warn' : ps.kind === 'full' ? 'ok' : ps.kind === 'lines' || ps.kind === 'unconnected' ? 'bad' : 'info';
+        html = `<div class="head"><span class="big">${s.icon}</span><div><h3>${esc(s.name)}</h3><span class="pill ${pill}">${building ? `Under bygging ${Math.round(n.progress * 100)} %` : esc(ps.text)}</span></div></div>`;
         if (building) html += bar(n.progress, 'var(--accent)') + kv('Ferdig om', `${Math.ceil((1 - n.progress) * n.buildWeeks)} uker`);
         html += kv('Kapasitet', fmtMW(n.cap ?? 0));
-        if (!building) html += kv('Produserer nå', fmtMW(n.out ?? 0)) + bar((n.out ?? 0) / (n.cap || 1), 'var(--accent-2)') + kv('Tilgjengelig nå', fmtMW(n.avail ?? 0));
+        if (!building) {
+          html += kv('Produserer nå', fmtMW(n.out ?? 0)) + bar((n.out ?? 0) / (n.cap || 1), 'var(--accent-2)') + kv('Tilgjengelig nå', fmtMW(n.avail ?? 0));
+          if (ps.spare > 0.02) html += kv('Ledig (reserve)', fmtMW(ps.spare));
+          const why = PLANT_STATUS_HELP[ps.kind];
+          if (why) html += `<div class="fact"${ps.kind === 'lines' ? ' style="border-color:var(--warn)"' : ''}>${why}</div>`;
+        }
         html += kv('Stedskvalitet', `${Math.round((n.quality ?? 0) * 100)} %`);
         html += kv('Forventet snitt', fmtMW((n.cap ?? 0) * g.expectedFactor(n.ptype!, n.quality ?? 1)));
         if (n.ptype === 'reservoir' && n.storageMax) {
@@ -383,7 +412,7 @@ export class HUD {
           html += kv('Magasin', `${Math.round(lvl * 100)} %`) + bar(lvl, 'var(--accent-2)') + kv('Vannverdi', `${fmt(g.waterValue(n))} øre/kWh`);
         }
         if (n.ptype === 'gas') html += kv('Brensel + CO₂', `${fmt(g.marginalCost(n))} øre/kWh`);
-        if (!g.linesOf(n.id).length) html += `<div class="fact" style="border-color:var(--warn)">⚠️ Ikke koblet til nettet! Trekk en linje fra kraftverket.</div>`;
+        if (ps.kind === 'unconnected') html += `<div class="fact" style="border-color:var(--warn)">⚠️ Ikke koblet til nettet! Trekk en linje fra kraftverket.</div>`;
         html += `<div class="desc">${esc(s.desc)}</div>`;
         if (n.upgrade) html += kv('Oppgraderes', `${Math.round(n.upgrade.progress * 100)} % → ${fmtMW(n.upgrade.cap)}`);
         const up = g.plantUpgrade(n);
@@ -448,7 +477,8 @@ export class HUD {
     const data = g.forecastBalance(12);
     const maxV = Math.max(1, ...data.map((d) => Math.max(d.demand, d.supply)));
     const any = data.some((d) => d.demand > 0.01 || d.supply > 0.01);
-    const key = this.forecastOpen + '|' + data.map((d) => `${d.demand.toFixed(1)}:${d.supply.toFixed(1)}`).join(',');
+    const fullLines = g.state.lines.filter((l) => l.progress >= 1 && l.outage <= 0 && Math.abs(l.flow ?? 0) >= l.cap * 0.97).length;
+    const key = this.forecastOpen + '|' + fullLines + '|' + data.map((d) => `${d.demand.toFixed(1)}:${d.supply.toFixed(1)}:${d.reservoir.toFixed(1)}:${d.deficit.toFixed(1)}`).join(',');
     if (key === this.forecastKey) return;
     this.forecastKey = key;
     let body = '';
@@ -457,28 +487,68 @@ export class HUD {
     else {
       const W = 290, H = 92, bw = W / data.length;
       let bars = '';
-      const firstDeficit = data.findIndex((d) => d.supply < d.demand * 0.999);
-      const firstTight = data.findIndex((d) => d.supply < d.demand * 1.08);
+      const firstDeficit = data.findIndex((d) => d.deficit > 0.05);
+      const firstTight = data.findIndex((d) => d.deficit > 0.05 || d.supply < d.demand * 1.08);
       data.forEach((d, i) => {
         const x = i * bw;
-        const hs = (d.supply / maxV) * (H - 14), hd = (d.demand / maxV) * (H - 14);
-        const deficit = d.supply < d.demand * 0.999;
+        const sc = (H - 14) / maxV, hd = d.demand * sc;
+        const deficit = d.deficit > 0.05;
+        // Det som faktisk kan brukes: i et nett med underskudd hjelper ikke overskudd i et annet
+        const usable = Math.min(d.supply, d.demand - d.deficit);
+        const strandedMW = deficit ? Math.max(0, d.supply - usable) : 0;
+        const k = deficit && d.supply > 0 ? usable / d.supply : 1;
         const winter = d.woy < 12 || d.woy > 44;
-        const tip = `${d.label}: produksjon ${fmtMW(d.supply)}, forbruk ${fmtMW(d.demand)}${deficit ? ` – UNDERSKUDD ${fmtMW(d.demand - d.supply)}` : ''}`;
+        const parts: string[] = [];
+        if (d.river > 0.01) parts.push(`elvekraft ${fmtMW(d.river)}${d.riverCap > 0 ? ` (${Math.round((d.river / d.riverCap) * 100)} % av kapasiteten)` : ''}`);
+        if (d.reservoir > 0.01) parts.push(`magasin ${fmtMW(d.reservoir)}`);
+        if (d.other > 0.01) parts.push(`annet/import ${fmtMW(d.other)}`);
+        const tip = `${d.label}: forbruk ${fmtMW(d.demand)}${d.demandFactor > 1.03 ? ` (+${Math.round((d.demandFactor - 1) * 100)} % kulde)` : ''}\nProduksjon ${fmtMW(d.supply)}: ${parts.join(', ') || 'ingen'}${deficit ? `\nUNDERSKUDD ${fmtMW(d.deficit)}${strandedMW > 0.05 ? `\n${fmtMW(strandedMW)} til overs i nett som ikke er koblet til der det mangler` : ''}` : ''}`;
         bars += `<g><title>${tip}</title>`;
         if (winter) bars += `<rect x="${x}" y="0" width="${bw}" height="${H - 12}" fill="rgba(160,200,255,0.07)"/>`;
-        bars += `<rect x="${x + 3}" y="${H - 12 - hs}" width="${bw - 6}" height="${hs}" rx="2" fill="${deficit ? '#ff5d5d' : d.supply < d.demand * 1.08 ? '#ffb020' : '#3de0ff'}" opacity="${i === 0 ? 1 : 0.8}"/>`;
+        // Stablet etter kilde: elvekraft nederst, så magasin, så resten
+        let y0 = H - 12;
+        const op = i === 0 ? 1 : 0.85;
+        for (const [v, col] of [[d.river, '#3de0ff'], [d.reservoir, '#4f7dff'], [d.other, '#b58cff']] as [number, string][]) {
+          if (v <= 0.001) continue;
+          const hh = v * k * sc;
+          bars += `<rect x="${x + 3}" y="${y0 - hh}" width="${bw - 6}" height="${hh}" fill="${col}" opacity="${op}"/>`;
+          y0 -= hh;
+        }
+        // Det som mangler vises som et rødt felt opp til forbruksstreken, knapp margin som oransje kant
+        if (deficit) {
+          bars += `<rect x="${x + 3}" y="${H - 12 - hd}" width="${bw - 6}" height="${d.deficit * sc}" fill="#ff5d5d" opacity="0.85"/>`;
+          if (strandedMW > 0.05) bars += `<rect x="${x + 3}" y="${H - 12 - hd - strandedMW * sc}" width="${bw - 6}" height="${strandedMW * sc}" fill="#8a97ad" opacity="0.55"/>`;
+        }
+        else if (d.supply < d.demand * 1.08) bars += `<rect x="${x + 3.5}" y="${y0 + 0.5}" width="${bw - 7}" height="${H - 12 - y0 - 1}" fill="none" stroke="#ffb020" stroke-width="1.2"/>`;
         bars += `<rect x="${x + 1}" y="${H - 13 - hd}" width="${bw - 2}" height="2.5" fill="#ffd23f"/>`;
         bars += `<text x="${x + bw / 2}" y="${H - 1}" text-anchor="middle" font-size="9" fill="${i === 0 ? '#fff' : '#9fb0c8'}" font-weight="${i === 0 ? 800 : 600}">${d.label}</text></g>`;
       });
+      // Hvorfor det blir underskudd, og hva som hjelper mest
+      let why = '';
+      const fd = firstDeficit >= 0 ? data[firstDeficit] : firstTight >= 0 ? data[firstTight] : null;
+      if (fd) {
+        const peak = data.reduce((a, b) => (b.deficit > a.deficit ? b : a));
+        const short = peak.deficit;
+        const stranded = Math.max(0, peak.supply - (peak.demand - peak.deficit));
+        const winterish = peak.demandFactor > 1.05 || (peak.riverCap > 0 && peak.river / peak.riverCap < 0.5);
+        if (winterish && peak.riverCap > 0) {
+          why = `Om vinteren gir elvekraftverkene bare <b>${Math.round((peak.river / peak.riverCap) * 100)} %</b> av kapasiteten, og forbruket er ${Math.round((peak.demandFactor - 1) * 100)} % høyere.`;
+          if (g.isUnlockedPlant('reservoir')) {
+            const res = g.winterMW('reservoir', 1), riv = g.riverWinterMW(0.55);
+            why += ` Et <b>magasinkraftverk</b> gir rundt ${fmtMW(res)} hele vinteren, like mye som ${Math.max(1, Math.round(res / Math.max(0.1, riv)))} elvekraftverk${short > 0.1 && res >= short ? ', og dekker hele underskuddet' : ''}.`;
+          } else why += ` Et nytt elvekraftverk gir bare rundt ${fmtMW(g.riverWinterMW(0.55))} om vinteren.`;
+        } else if (short > 0.1) why = 'Forbruket vokser raskere enn produksjonen. Bygg mer kraft, eller koble til nye kraftverk.';
+        if (short > 0.1 && stranded > 0.3) why = `🔗 <b>${fmtMW(stranded)} står ubrukt</b> i nett som ikke er koblet til der det mangler (grått). Koble sammen nettene først.<br>` + why;
+      }
+      if (fullLines > 0) why += `${why ? '<br>' : ''}🔌 <b>${fullLines} ${fullLines === 1 ? 'linje er full' : 'linjer er fulle'}</b> nå. Prognosen regner ikke med linjene, så trykk «Belastning» for å se om kraften kommer fram.`;
       const msg = firstDeficit < 0
         ? (firstTight >= 0 ? `<span style="color:var(--warn)">Knapp margin i ${data[firstTight].label} – lite rom for kulde eller variasjon.</span>` : '<span style="color:var(--good)">✓ God margin hele året (uten storm og tørke).</span>')
         : firstDeficit === 0
-          ? `<span style="color:var(--bad)">⚠️ Underskudd nå: ${fmtMW(data[0].demand - data[0].supply)} mangler.</span>`
-          : `<span style="color:var(--warn)">⚠️ Underskudd ventet i ${data[firstDeficit].label} (${fmtMW(data[firstDeficit].demand - data[firstDeficit].supply)}). Du har ca. ${Math.round((firstDeficit * 52) / 12)} uker på deg.</span>`;
+          ? `<span style="color:var(--bad)">⚠️ Underskudd nå: ${fmtMW(data[0].deficit)} mangler.</span>`
+          : `<span style="color:var(--warn)">⚠️ Underskudd ventet i ${data[firstDeficit].label} (${fmtMW(data[firstDeficit].deficit)}). Du har ca. ${Math.round((firstDeficit * 52) / 12)} uker på deg.</span>`;
       body = `<svg width="100%" viewBox="0 0 ${W} ${H}" style="display:block;margin-top:6px">${bars}</svg>
-        <div style="display:flex;gap:10px;font-size:10px;color:var(--muted);margin:2px 0 4px"><span><i style="display:inline-block;width:10px;height:8px;background:#3de0ff;border-radius:2px"></i> forventet produksjon</span><span><i style="display:inline-block;width:10px;height:3px;background:#ffd23f;vertical-align:middle"></i> forbruk</span><span><i style="display:inline-block;width:10px;height:8px;background:#ffb020;border-radius:2px"></i> knapt</span><span>lyst felt = vinter</span></div>
-        <div style="font-size:12px;font-weight:700">${msg}</div>`;
+        <div style="display:flex;flex-wrap:wrap;gap:3px 8px;font-size:10px;color:var(--muted);margin:2px 0 4px"><span><i style="display:inline-block;width:10px;height:8px;background:#3de0ff;border-radius:2px"></i> elv</span><span><i style="display:inline-block;width:10px;height:8px;background:#4f7dff;border-radius:2px"></i> magasin</span><span><i style="display:inline-block;width:10px;height:8px;background:#b58cff;border-radius:2px"></i> annet</span><span><i style="display:inline-block;width:10px;height:8px;background:#ff5d5d;border-radius:2px"></i> mangler</span><span><i style="display:inline-block;width:10px;height:8px;background:#8a97ad;border-radius:2px"></i> frakoblet</span><span><i style="display:inline-block;width:10px;height:3px;background:#ffd23f;vertical-align:middle"></i> forbruk</span></div>
+        <div style="font-size:12px;font-weight:700">${msg}</div>${why ? `<div style="font-size:11.5px;color:#c9d6ea;margin-top:5px;line-height:1.4">${why}</div>` : ''}`;
     }
     this.forecast.innerHTML = `<button class="collapse-btn" data-act="fc">${this.forecastOpen ? '▲' : '▼'}</button><div class="era">Prognose · neste 12 måneder</div><h3 style="font-size:14px">📈 Kraftbalanse</h3>${body}`;
     this.forecast.querySelector('[data-act="fc"]')!.addEventListener('click', () => { this.forecastOpen = !this.forecastOpen; this.forecastKey = ''; this.renderForecast(); });

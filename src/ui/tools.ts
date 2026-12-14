@@ -170,6 +170,7 @@ export class Tools {
         <div class="row"><span>Stedskvalitet</span><b>${Math.round(c.quality * 100)} %</b></div>
         <div class="row"><span>Kapasitet</span><b>${fmt(c.cap)} MW</b></div>
         <div class="row"><span>Forventet snitt</span><b>${fmtMW(c.expected)}</b></div>
+        ${m.t !== 'gas' ? `<div class="row"><span>Midt på vinteren</span><b>${fmtMW(g.winterMW(m.t, c.quality, c.cap))}</b></div>` : ''}
         <div class="row"><span>Kostnad</span><b>${fmt(c.cost)} MNOK</b></div>
         <div class="row"><span>Byggetid</span><b>${c.weeks} uker</b></div>
         ${c.ok ? '<div class="okk">✓ Klikk for å bygge</div>' : `<div class="err">✗ ${esc(c.reason ?? '')}</div>`}`);
@@ -240,7 +241,7 @@ export class Tools {
     }
     if (n.kind === 'plant') {
       const s = PLANTS[n.ptype!];
-      return `<div class="tt">${s.icon} ${s.name}</div>${n.progress < 1 ? `<div style="color:var(--accent)">Bygges: ${Math.round(n.progress * 100)} %</div>` : `<div class="row"><span>Produksjon</span><b>${fmtMW(n.out ?? 0)} / ${fmtMW(n.cap ?? 0)}</b></div>`}${this.mode.kind === 'demolish' ? '<div class="err">Klikk for å rive</div>' : ''}`;
+      return `<div class="tt">${s.icon} ${s.name}</div>${n.progress < 1 ? `<div style="color:var(--accent)">Bygges: ${Math.round(n.progress * 100)} %</div>` : `<div class="row"><span>Produksjon</span><b>${fmtMW(n.out ?? 0)} / ${fmtMW(n.cap ?? 0)}</b></div>${(() => { const ps = g.plantStatus(n); return ps.kind === 'full' ? '' : `<div style="color:${ps.kind === 'lines' || ps.kind === 'unconnected' ? 'var(--warn)' : 'var(--muted)'}">${esc(ps.text)}${ps.spare > 0.02 ? ` · ${fmtMW(ps.spare)} ledig` : ''}</div>`; })()}`}${this.mode.kind === 'demolish' ? '<div class="err">Klikk for å rive</div>' : ''}`;
     }
     return `<div class="tt">🔌 Transformatorstasjon</div>${this.mode.kind === 'demolish' ? '<div class="err">Klikk for å rive</div>' : ''}`;
   }

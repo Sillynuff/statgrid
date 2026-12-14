@@ -173,6 +173,8 @@ button { font-family: inherit; }
 .lbl.quest .nm { color: var(--accent); }
 .lbl.market .nm { color: #d9c2ff; }
 .lbl.plant .sub { font-size: 10px; background: rgba(10,16,28,.7); padding: 1px 5px; border-radius: 6px; }
+.lbl.plant.idle .sub { background: rgba(40,52,72,.72); color: #c9d6ea; }
+.lbl.plant.warnsub .sub { background: rgba(255,150,60,.9); color: #111; font-weight: 800; text-shadow: none; }
 .lbl.building .sub { background: rgba(255,210,63,.85); color: #111; padding: 1px 6px; border-radius: 6px; text-shadow: none; font-weight: 900; }
 .floaty { position: absolute; transform: translate(-50%, -100%); font-weight: 900; font-size: 16px; color: var(--accent); text-shadow: 0 2px 4px rgba(0,0,0,.8); animation: floatup 1.8s ease-out forwards; pointer-events: none; white-space: nowrap; }
 @keyframes floatup { from { opacity: 0; margin-top: 10px; } 15% { opacity: 1; } to { opacity: 0; margin-top: -60px; } }

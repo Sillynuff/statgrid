@@ -16,6 +16,32 @@ import { TUTORIAL_BOARD } from './tutorialMap';
 /** Uka da vinterlasten og lav vannføring for alvor slår inn. */
 export { WINTER_START_WEEK };
 /** Første vintervarsel: et elvekraftverk startet nå rekker å bli ferdig før frosten, med litt margin til linja. */
+export interface PlantStatus {
+  kind: 'building' | 'unconnected' | 'nofuel' | 'full' | 'lines' | 'saving' | 'reserve';
+  /** MW som produseres nå */
+  out: number;
+  /** MW kraftverket kunne levert i tillegg */
+  spare: number;
+  text: string;
+}
+
+export interface ForecastMonth {
+  label: string;
+  demand: number;
+  supply: number;
+  /** Underskudd regnet per sammenhengende nett (overskudd i ett nett hjelper ikke et annet) */
+  deficit: number;
+  woy: number;
+  /** Forventet produksjon fra elvekraft, magasin og resten (vind, sol, gass, import) */
+  river: number;
+  reservoir: number;
+  other: number;
+  /** Samlet kapasitet i elvekraftverkene, for å vise hvor stor andel de gir */
+  riverCap: number;
+  /** Forbruk i forhold til et snitt-år (over 1 om vinteren) */
+  demandFactor: number;
+}
+
 export const WINTER_WARN_WEEK = WINTER_START_WEEK - PLANTS.river.buildWeeks - 4;
 
 export type Endpoint = { node: number } | { tile: [number, number] };
@@ -177,6 +203,26 @@ export class Game {
     const [bx, bz] = llToWorld(TUTORIAL_BOARD.lon, TUTORIAL_BOARD.lat);
     const [x, z] = hexCenter(i, j);
     return Math.hypot(x - bx, z - bz) <= TUTORIAL_BOARD.radius;
+  }
+
+  /** Byggetid for en kraftverkstype i dette spillet */
+  buildWeeksFor(t: PlantType) { return this.weeks(PLANTS[t].buildWeeks); }
+
+  /** Hva et kraftverk gir midt på vinteren, når elvene er frosne og forbruket er høyest */
+  winterMW(t: PlantType, quality: number, cap = this.plantCap(t)): number {
+    if (t === 'river') return cap * Math.min(1, quality * riverFlow(4));
+    if (t === 'reservoir') return cap * 0.95;
+    if (t === 'wind') return cap * quality * 0.42 * windSeason(4);
+    if (t === 'offshore') return cap * quality * 0.55 * windSeason(4);
+    if (t === 'solar') return 0;
+    return cap * 0.95;
+  }
+
+  /** Hvor mye som har manglet i kapittelet, og hvorfor (andel av forbruket) */
+  shortfallCauses(): { gen: number; lines: number; winter: number } {
+    const s = this.state.stats;
+    const d = Math.max(1, s.demandMWh);
+    return { gen: (s.lostGenMWh ?? 0) / d, lines: (s.lostLinesMWh ?? 0) / d, winter: (s.lostWinterMWh ?? 0) / d };
   }
 
   /** Byggetid i uker (raskere i opplæringen) */
@@ -602,6 +648,34 @@ export class Game {
     return 2 + 75 * Math.pow(1 - lvl, 2.2);
   }
 
+  /**
+   * Hvorfor et kraftverk produserer det det gjør. Strøm kan ikke lagres i nettet, så kraftverkene
+   * kjøres bare så mye som forbruket krever: de billigste og nærmeste først, resten står i reserve.
+   */
+  plantStatus(n: GNode): PlantStatus {
+    const out = n.out ?? 0, avail = n.avail ?? 0, spare = Math.max(0, avail - out);
+    if (n.progress < 1) return { kind: 'building', out, spare: 0, text: 'Under bygging' };
+    const lines = this.linesOf(n.id).filter((l) => l.progress >= 1 && l.outage <= 0);
+    if (!this.linesOf(n.id).length) return { kind: 'unconnected', out, spare: 0, text: 'Ikke koblet til nettet' };
+    if (!lines.length) return { kind: 'lines', out, spare, text: 'Linja er ikke i drift' };
+    if (avail < 0.02) {
+      const why = n.ptype === 'river' ? (this.isWinterWeek() ? 'Elva er islagt' : 'Lite vann i elva')
+        : n.ptype === 'reservoir' ? 'Magasinet er tomt' : n.ptype === 'solar' ? 'For lite sol' : n.ptype === 'wind' || n.ptype === 'offshore' ? 'Vindstille' : 'Ikke tilgjengelig';
+      return { kind: 'nofuel', out, spare: 0, text: why };
+    }
+    if (spare < Math.max(0.02, avail * 0.03)) return { kind: 'full', out, spare: 0, text: 'Full produksjon' };
+    const lineCap = lines.reduce((s, l) => s + l.cap, 0);
+    const lineFlow = lines.reduce((s, l) => s + Math.abs(l.flow ?? 0), 0);
+    if (lineFlow >= lineCap * 0.97) return { kind: 'lines', out, spare, text: 'Linjene er fulle' };
+    if (n.ptype === 'reservoir') return { kind: 'saving', out, spare, text: out > 0.02 ? 'Sparer resten av vannet' : 'Sparer vannet' };
+    return { kind: 'reserve', out, spare, text: out > 0.02 ? 'Delvis i reserve' : 'I reserve' };
+  }
+
+  private isWinterWeek(): boolean {
+    const woy = this.state.week % 52;
+    return woy >= WINTER_START_WEEK || woy < SUMMER_START_WEEK;
+  }
+
   marginalCost(n: GNode): number {
     switch (n.ptype) {
       case 'river': return 0.5;
@@ -803,6 +877,16 @@ export class Game {
       if (l.progress >= 1) L.maint += (l.cost * 0.01) / 52;
     }
     L.losses = loss * tariff * K;
+    // Hvorfor manglet det strøm? Hadde kraftverkene ledig kapasitet, var det nettet som ikke fikk den fram.
+    if (unservedPowered > 0.05) {
+      let spare = 0;
+      for (const n of st.nodes) if (n.kind === 'plant' && plantE.has(n.id)) spare += Math.max(0, (n.avail ?? 0) - (n.out ?? 0));
+      const byLines = Math.min(unservedPowered, spare);
+      const s0 = st.stats;
+      s0.lostLinesMWh = (s0.lostLinesMWh ?? 0) + byLines * HOURS_PER_WEEK;
+      s0.lostGenMWh = (s0.lostGenMWh ?? 0) + (unservedPowered - byLines) * HOURS_PER_WEEK;
+      if (this.isWinterWeek()) s0.lostWinterMWh = (s0.lostWinterMWh ?? 0) + unservedPowered * HOURS_PER_WEEK;
+    }
     this.totals = { demand, served, gen, imp, exp, loss, renew, unserved: demand - served, storage, storageMax, capacity };
 
     // Økonomi
@@ -841,6 +925,16 @@ export class Game {
     if (this.state.mode === 'campaign') {
       const ch = this.chapterDef;
       if (ch && year >= ch.endYear) this.endChapter();
+    }
+    // Første gang et kraftverk står i reserve: forklar at vi bare produserer det som brukes
+    if (!st.flags.reserveExplained) {
+      const idle = st.nodes.find((n) => n.kind === 'plant' && n.progress >= 1 && this.plantStatus(n).kind === 'reserve' && (n.out ?? 0) < 0.02);
+      if (idle) {
+        st.flags.reserveExplained = true;
+        this.news('💤', 'Et kraftverk står i reserve',
+          `Strøm kan ikke lagres i nettet, så kraftverkene produserer bare like mye som forbrukes akkurat nå. Forbruket er dekket, så dette kraftverket har ${(idle.avail ?? 0).toFixed(1).replace('.', ',')} MW ledig. Det tas i bruk når forbruket øker, for eksempel om vinteren eller når du kobler til flere byer.`);
+        this.emit('reserve', idle);
+      }
     }
     this.emit('tick');
   }
@@ -992,24 +1086,53 @@ export class Game {
       }
       if (n.kind === 'market' && this.isActive(n)) have.set(c, (have.get(c) ?? 0) + this.linesOf(n.id).reduce((s, l) => s + l.cap, 0));
     }
-    let deficit = 0;
-    for (const [c, d] of need) deficit += Math.max(0, d - (have.get(c) ?? 0));
-    if (deficit > 0.5) {
-      const riverWeeks = PLANTS.river.buildWeeks;
-      const perPlant = this.riverWinterMW(0.55);
-      const plants = Math.max(1, Math.ceil(deficit / Math.max(0.1, perPlant)));
-      let tip: string;
-      if (early || riverWeeks <= weeksToFrost) {
-        tip = `Et elvekraftverk tar ${riverWeeks} uker å bygge og gir bare rundt ${perPlant.toFixed(1).replace('.', ',')} MW midt på vinteren, så du trenger omtrent ${plants} til. Bygger du nå, står ${plants > 1 ? 'de' : 'det'} klare før frosten.`;
-        if (this.isUnlockedPlant('reservoir')) tip += ' Et magasinkraftverk sparer vann til vinteren.';
-      } else {
-        tip = this.isUnlockedPlant('reservoir')
-          ? 'Bygg mer produksjon eller et magasinkraftverk – det som startes nå, hjelper i siste del av vinteren.'
-          : 'Nye elvekraftverk blir ikke ferdige før midtvinters, men bygg likevel – de hjelper resten av vinteren.';
-      }
-      this.news('❄️', early ? 'Planlegg for vinteren' : 'Vinteren nærmer seg', `Forventet underskudd på rundt ${Math.ceil(deficit)} MW i vinter. Elvene gir lite når det er kaldt. ${tip}`, 'bad');
-      this.emit('winterWarning', { deficit, early });
+    // Underskudd regnes per sammenhengende nett: overskudd i ett nett hjelper ikke et annet
+    let deficit = 0, stranded = 0;
+    const shortComps = new Set<number>();
+    for (const [c, d] of need) {
+      const h = have.get(c) ?? 0;
+      if (d > h + 0.05) { deficit += d - h; shortComps.add(c); }
     }
+    for (const [c, h] of have) stranded += Math.max(0, h - (need.get(c) ?? 0));
+    if (deficit > 0.5) {
+      const short = this.state.nodes
+        .filter((n) => (n.kind === 'city' || n.kind === 'industry') && shortComps.has(comps.get(n.id)!) && (n.everPowered || this.linesOf(n.id).length > 0))
+        .sort((x, y) => (y.demand ?? 0) - (x.demand ?? 0)).map((n) => this.nodeName(n));
+      const adv = this.winterAdvice(deficit, stranded, short, weeksToFrost);
+      this.news('❄️', early ? 'Planlegg for vinteren' : 'Vinteren nærmer seg', `${adv.what} ${adv.todo}`.replace(/<[^>]+>/g, ''), 'bad');
+      this.emit('winterWarning', { deficit, early, advice: adv });
+    }
+  }
+
+  /**
+   * Råd mot vinterunderskudd. Brukes både i nyhetene og i varselkortet, så de sier det samme.
+   * Rekkefølgen er bevisst: først koble sammen nett som har kraft til overs, så magasin (som gir full
+   * effekt om vinteren), og bare til slutt flere elvekraftverk.
+   */
+  winterAdvice(deficit: number, stranded: number, short: string[], weeksToFrost: number): { what: string; why: string; todo: string } {
+    const nf = (x: number) => x.toFixed(x < 10 ? 1 : 0).replace('.', ',');
+    const names = short.length ? (short.length > 2 ? `${short.slice(0, 2).join(', ')} og ${short.length - 2} til` : short.join(' og ')) : 'Noen kunder';
+    const what = `Prognosen viser et underskudd på rundt <b>${Math.ceil(deficit)} MW</b> i vinter. Det mangler kraft i nettet til <b>${names}</b>.`;
+    const per = this.riverWinterMW(0.55);
+    const why = `Om vinteren bruker folk opptil 30 % mer strøm, samtidig som elvene fryser. Et elvekraftverk gir da bare rundt ${Math.round(riverFlow(4) * 55)} % av kapasiteten, omtrent <b>${nf(per)} MW</b>.`
+      + (stranded > 0.5 ? ` Samtidig har andre deler av nettet ditt rundt <b>${nf(stranded)} MW</b> til overs som ikke kommer fram, fordi nettene ikke er koblet sammen.` : '');
+    const todo: string[] = [];
+    if (stranded > Math.min(deficit, 1)) todo.push(`<b>Koble sammen nettene.</b> Overskuddet andre steder kan dekke ${stranded >= deficit ? 'hele' : 'en del av'} underskuddet${this.isUnlockedLine('v66') ? ', og 66 kV rekker mye lenger enn 22 kV' : ''}.`);
+    const rest = Math.max(0, deficit - stranded);
+    if (rest > 0.3 || !todo.length) {
+      if (this.isUnlockedPlant('reservoir')) {
+        const resMW = this.winterMW('reservoir', 1);
+        const resWeeks = this.buildWeeksFor('reservoir');
+        const equiv = Math.max(1, Math.round(resMW / Math.max(0.1, per)));
+        todo.push(`<b>Bygg et magasinkraftverk</b> i fjellet nær ${short[0] ?? 'byene'}. Det gir rundt ${Math.round(resMW)} MW hele vinteren, like mye som ${equiv} elvekraftverk, og tar ${resWeeks} uker å bygge`
+          + (resWeeks <= weeksToFrost ? ', så det rekker å bli ferdig før frosten.' : `. Det rekker ikke denne vinteren, men løser de neste.`));
+        const riverWeeks = this.buildWeeksFor('river');
+        if (resWeeks > weeksToFrost && riverWeeks <= weeksToFrost) todo.push(`Trenger du kraft allerede i vinter, rekker elvekraftverk (${riverWeeks} uker) å bli ferdige, men du trenger omtrent ${Math.max(1, Math.ceil(rest / Math.max(0.1, per)))} av dem.`);
+      } else {
+        todo.push(`Bygg flere elvekraftverk: du trenger omtrent ${Math.max(1, Math.ceil(rest / Math.max(0.1, per)))} til. De tar ${this.buildWeeksFor('river')} uker å bygge.`);
+      }
+    }
+    return { what, why, todo: todo.join(' ') + ' Følg med på <b>📈 Kraftbalanse</b> til høyre.' };
   }
 
   /** Forklarer hvorfor en kunde mangler strøm */
@@ -1050,8 +1173,9 @@ export class Game {
   }
 
   /** Grov prognose: forventet produksjon og forbruk de neste månedene (uten nettbegrensninger) */
-  forecastBalance(months = 12): { label: string; demand: number; supply: number; woy: number }[] {
-    const res: { label: string; demand: number; supply: number; woy: number }[] = [];
+  forecastBalance(months = 12): ForecastMonth[] {
+    const res: ForecastMonth[] = [];
+    const comps = this.plannedComponents();
     const T = this.terrain;
     const start = this.state.week;
     const curMonth = monthOf(this.woy);
@@ -1062,29 +1186,37 @@ export class Game {
       while (ahead < 0) ahead += 52;
       const week = start + ahead;
       const woy = m === 0 ? this.woy : midWoy % 52, yf = 1900 + week / 52;
-      let demand = 0, supply = 0;
+      let demand = 0, supply = 0, river = 0, reservoir = 0, riverCap = 0;
+      const cd = new Map<number, number>(), cs = new Map<number, number>();
+      const add = (m: Map<number, number>, n: GNode, v: number) => { const c = comps.get(n.id)!; m.set(c, (m.get(c) ?? 0) + v); };
       for (const n of this.state.nodes) {
         const connected = this.linesOf(n.id).length > 0;
+        const d0 = demand, s0 = supply;
         if ((n.kind === 'city' || n.kind === 'industry') && this.isActive(n) && (n.everPowered || connected)) {
           if (n.kind === 'city') { const d = this.cityDef(n); demand += popAt(d.pop, yf) * curve(PER_CAPITA, yf) * seasonDemand(woy); }
           else demand += this.indDef(n).mw;
+          add(cd, n, demand - d0);
         } else if (n.kind === 'plant' && connected) {
           const ready = n.progress >= 1 || (1 - n.progress) * n.buildWeeks <= ahead;
           if (!ready) continue;
           const cap = n.cap ?? 0, q = n.quality ?? 1;
           switch (n.ptype) {
-            case 'river': supply += cap * Math.min(1, q * riverFlow(woy)); break;
-            case 'reservoir': supply += cap * 0.95; break;
+            case 'river': { const v = cap * Math.min(1, q * riverFlow(woy)); supply += v; river += v; riverCap += cap; break; }
+            case 'reservoir': supply += cap * 0.95; reservoir += cap * 0.95; break;
             case 'wind': supply += cap * q * 0.42 * windSeason(woy); break;
             case 'offshore': supply += cap * q * 0.55 * windSeason(woy); break;
             case 'solar': supply += cap * q * solarSeason(woy, T.lat[n.j * T.W + n.i]); break;
             case 'gas': supply += cap * 0.95; break;
           }
+          add(cs, n, supply - s0);
         } else if (n.kind === 'market' && this.isActive(n)) {
           supply += this.linesOf(n.id).filter((l) => l.progress >= 1 || (1 - l.progress) * l.buildWeeks <= ahead).reduce((s, l) => s + l.cap, 0);
+          add(cs, n, supply - s0);
         }
       }
-      res.push({ label: MONTHS[monthOf(woy)].slice(0, 3), demand, supply, woy });
+      let deficit = 0;
+      for (const [c, d] of cd) deficit += Math.max(0, d - (cs.get(c) ?? 0));
+      res.push({ label: MONTHS[monthOf(woy)].slice(0, 3), demand, supply, deficit, woy, river, reservoir, other: supply - river - reservoir, riverCap, demandFactor: seasonDemand(woy) });
     }
     return res;
   }

@@ -72,6 +72,12 @@ export interface ChapterStats {
   genMWh: number;
   blackoutWeeks: number;
   startWeek: number;
+  /** MWh som manglet fordi det ikke fantes nok produksjon (mangler i eldre lagringer) */
+  lostGenMWh?: number;
+  /** MWh som manglet selv om kraftverk andre steder hadde ledig kapasitet (fulle linjer eller nett som ikke henger sammen) */
+  lostLinesMWh?: number;
+  /** MWh som manglet om vinteren */
+  lostWinterMWh?: number;
 }
 
 export interface ActiveEvent {

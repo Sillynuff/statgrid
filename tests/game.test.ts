@@ -94,6 +94,48 @@ describe('simulering', () => {
     expect(g.suggestSites('reservoir', ko, 14, 1).length).toBe(1);
   });
 
+  it('produserer bare det som brukes, og viser resten som reserve', () => {
+    const g = newGame('campaign');
+    const oslo = g.nodeByRef('oslo')!;
+    g.state.unlimited = true; // nok penger til alle verkene
+    const plants = g.suggestSites('river', oslo, 9.5, 4).map((s) => {
+      const p = g.placePlant('river', s.i, s.j)!;
+      g.buildLine({ node: p.id }, { node: oslo.id }, 'v22');
+      return p;
+    });
+    expect(g.plantStatus(plants[0]).kind).toBe('building');
+    const loose = g.suggestSites('river', g.nodeByRef('hamar')!, 9.5, 1)[0];
+    const lone = g.placePlant('river', loose.i, loose.j)!;
+    for (let w = 0; w < 30; w++) g.tick(); // midt på sommeren, alt er ferdig bygd
+    expect(g.plantStatus(lone).kind).toBe('unconnected');
+    const out = plants.reduce((s, p) => s + (p.out ?? 0), 0);
+    const avail = plants.reduce((s, p) => s + (p.avail ?? 0), 0);
+    expect(avail).toBeGreaterThan(oslo.demand!); // fire verk er mer enn nok om sommeren …
+    expect(out).toBeLessThanOrEqual(oslo.demand! + 0.3); // … men det produseres ikke mer enn forbruket (pluss tap)
+    const reserve = plants.map((p) => g.plantStatus(p)).filter((s) => s.kind === 'reserve');
+    expect(reserve.length).toBeGreaterThan(0);
+    expect(reserve.reduce((s, r) => s + r.spare, 0)).toBeCloseTo(avail - out, 1);
+  });
+
+  it('prognosen regner underskudd per nett: overskudd i et frakoblet nett hjelper ikke', () => {
+    const g = newGame('campaign');
+    g.state.unlimited = true;
+    const oslo = g.nodeByRef('oslo')!, hamar = g.nodeByRef('hamar')!;
+    // Kristiania får ett lite verk, Hamar (eget nett) får mange
+    const s1 = g.suggestSites('river', oslo, 9.5, 1)[0];
+    const p1 = g.placePlant('river', s1.i, s1.j)!; g.buildLine({ node: p1.id }, { node: oslo.id }, 'v22');
+    for (const s of g.suggestSites('river', hamar, 9.5, 4)) { const p = g.placePlant('river', s.i, s.j)!; g.buildLine({ node: p.id }, { node: hamar.id }, 'v22'); }
+    g.state.week = 12 * 52 + 2; // byene har vokst
+    for (let w = 0; w < 20; w++) g.tick();
+    const f = g.forecastBalance(12);
+    const worst = f.reduce((a, b) => (b.deficit > a.deficit ? b : a));
+    expect(worst.deficit).toBeGreaterThan(Math.max(0, worst.demand - worst.supply) + 0.5);
+    // Rådene nevner det frakoblede overskuddet og anbefaler magasin
+    const adv = g.winterAdvice(worst.deficit, 3, ['Kristiania'], 30);
+    expect(adv.todo).toMatch(/Koble sammen nettene/);
+    expect(adv.todo).toMatch(/magasinkraftverk/);
+  });
+
   it('simuleringen er deterministisk', () => {
     const run = () => {
       const g = newGame('campaign');

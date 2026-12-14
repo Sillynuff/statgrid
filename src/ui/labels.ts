@@ -100,7 +100,18 @@ export class Labels {
         const s = PLANTS[n.ptype!];
         if (n.progress < 1) { show = dist < 120; cls += ' building'; sub = `🏗️ ${Math.round(n.progress * 100)} %`; }
         else if (n.upgrade) { show = dist < 120; cls += ' building'; sub = `⚙️ ${Math.round(n.upgrade.progress * 100)} %`; }
-        else { show = dist < 32; cls += ' plant'; sub = `${s.icon.slice(0, 2)} ${fmtMW(n.out ?? 0)}`; if (!g.linesOf(n.id).length) { sub = '⚠️ ikke tilkoblet'; show = dist < 140; } }
+        else {
+          show = dist < 32; cls += ' plant';
+          const ps = g.plantStatus(n);
+          const icon = s.icon.slice(0, 2);
+          if (ps.kind === 'unconnected') { sub = '⚠️ ikke tilkoblet'; show = dist < 140; }
+          else if (ps.kind === 'reserve' && ps.out < 0.02) { sub = `💤 reserve ${fmtMW(ps.spare)}`; cls += ' idle'; }
+          else if (ps.kind === 'reserve') sub = `${icon} ${fmtMW(ps.out)} · +${fmtMW(ps.spare)} ledig`;
+          else if (ps.kind === 'saving') sub = `${icon} ${fmtMW(ps.out)} · sparer vann`;
+          else if (ps.kind === 'lines') { sub = `⚠️ ${fmtMW(ps.out)} · ${ps.text.toLowerCase()}`; cls += ' warnsub'; show = dist < 70; }
+          else if (ps.kind === 'nofuel') { sub = `${n.ptype === 'river' && ps.text.includes('is') ? '❄️' : icon} ${ps.text.toLowerCase()}`; cls += ' idle'; }
+          else sub = `${icon} ${fmtMW(ps.out)}`;
+        }
       } else if (n.kind === 'station' && n.progress < 1) {
         show = dist < 70; cls += ' building'; sub = `🏗️ ${Math.round(n.progress * 100)} %`;
       }
