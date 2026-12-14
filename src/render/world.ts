@@ -6,6 +6,7 @@ import { hexCenter, worldToHex, hexDirs, HEX_CORNERS } from '../world/hex';
 import { clamp, lerp, mulberry32 } from '../world/noise';
 import { Decor, propMat, at, windTime } from './decor';
 import { Life } from './life';
+import { PostFX } from './post';
 import { mark } from '../perf';
 import { houseBodyGeometry, roofGeometry, churchGeometry, pierGeometry, boatGeometry } from './town';
 import { TerrainMesh, surfaceY, surfaceAt, SEA_Y, Overlay } from './terrainMesh';
@@ -68,6 +69,10 @@ export class World {
   game: Game | null = null;
   sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight;
+  /** Svakt, kjølig motlys som fremhever kantene på brikkene */
+  private rim: THREE.DirectionalLight;
+  /** Etterbehandling (glød, fargegradering, tilt-shift) */
+  private post!: PostFX;
   mapMode: MapMode = 'none';
   private nodeObjs = new Map<number, NodeObj>();
   private lineObjs = new Map<number, LineObj>();
@@ -132,7 +137,7 @@ export class World {
     this.scene.background = this.skyTex;
     this.scene.fog = new THREE.Fog('#a9d4ee', 150, 600);
     this.paintSky(new THREE.Color('#a9d4ee'));
-    this.hemi = new THREE.HemisphereLight('#e4f1ff', '#7d6f4c', 1.2);
+    this.hemi = new THREE.HemisphereLight('#d9ecff', '#8c7446', 1.2);
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight('#fff3dd', 2.1);
     this.sun.castShadow = true;
@@ -140,13 +145,17 @@ export class World {
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.normalBias = 0.02;
     this.scene.add(this.sun, this.sun.target);
+    this.rim = new THREE.DirectionalLight('#a9c8ff', 0.45);
+    this.rim.target = this.sun.target;
+    this.scene.add(this.rim);
 
     this.tmesh = new TerrainMesh(terrain);
     this.scene.add(this.tmesh.mesh, this.tmesh.water, this.tmesh.rivers, this.tmesh.foam);
 
     // pulser
     const pg = new THREE.BoxGeometry(0.13, 0.13, 0.13);
-    const pm = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
+    // Strømpulsene er lysere enn hvitt, så de gløder svakt
+    const pm = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffffff).multiplyScalar(2.2), transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
     this.pulses = new THREE.InstancedMesh(pg, pm, 6000);
     this.pulses.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(6000 * 3), 3);
     this.pulses.count = 0;
@@ -188,6 +197,9 @@ export class World {
     mark('dyr og folk');
     this.tmesh.recolor();
 
+    this.post = new PostFX(this.renderer, this.scene, this.camera);
+    try { this.post.enabled = localStorage.getItem('statgrid-fx') !== '0'; } catch { /* ignorer */ }
+
     window.addEventListener('resize', () => this.resize(container));
     window.addEventListener('keydown', (e) => { if (!(e.target instanceof HTMLInputElement)) this.keys.add(e.key.toLowerCase()); });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
@@ -198,7 +210,15 @@ export class World {
     this.camera.aspect = container.clientWidth / container.clientHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.post.setSize(container.clientWidth, container.clientHeight);
   }
+
+  /** Slå grafikkeffektene (glød, fargegradering, miniatyr-uskarphet) av eller på */
+  setFx(on: boolean) {
+    this.post.enabled = on;
+    try { localStorage.setItem('statgrid-fx', on ? '1' : '0'); } catch { /* ignorer */ }
+  }
+  get fxEnabled() { return this.post.enabled; }
 
   // ---------------------------------------------------------------- trær
   private recolorTrees() {
@@ -288,7 +308,8 @@ export class World {
     this.roofs = new THREE.InstancedMesh(roofGeometry(), propMat, slotsAll.length);
     for (const m of [this.buildings, this.houses, this.roofs]) { m.castShadow = true; m.receiveShadow = true; }
     const lg = new THREE.BoxGeometry(1, 1, 1);
-    this.lights = new THREE.InstancedMesh(lg, new THREE.MeshBasicMaterial({ color: '#ffd977' }), slotsAll.length * 2);
+    // Lysere enn hvitt, så vinduene gløder i etterbehandlingen
+    this.lights = new THREE.InstancedMesh(lg, new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd977').multiplyScalar(2.6) }), slotsAll.length * 2);
     for (let s = 0; s < slotsAll.length; s++) {
       this.buildings.setColorAt(s, slotsAll[s].color);
       this.houses.setColorAt(s, slotsAll[s].color);
@@ -975,6 +996,7 @@ export class World {
     // Sola litt lavere enn før gir lengre skygger og mer relieff i terrenget
     this.sun.position.set(tg.x - 65, 58 * this.sunElev + 16, tg.z + 45);
     this.sun.target.position.copy(tg);
+    this.rim.position.set(tg.x + 60, 35, tg.z - 50);
     const fog = this.scene.fog as THREE.Fog;
     fog.near = dist * 1.6 + 40;
     fog.far = dist * 4.5 + 200;
@@ -1115,6 +1137,9 @@ export class World {
   }
 
   render() {
-    this.renderer.render(this.scene, this.camera);
+    if (!this.post.enabled) { this.renderer.render(this.scene, this.camera); return; }
+    // Miniatyrpreget passer best når kameraet ser skrått ned og er nær brettet
+    const tilt = clamp((this.controls.getPolarAngle() - 0.45) / 0.6, 0, 1) * clamp(1.15 - this.camDistance() / 220, 0.25, 1);
+    this.post.render(tilt * 0.9);
   }
 }

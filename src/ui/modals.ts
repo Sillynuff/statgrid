@@ -163,6 +163,7 @@ export class Modals {
         h('button', { class: 'btn primary', onclick: () => { this.close(); app.setSpeed(prevSpeed); } }, 'Fortsett'),
         h('button', { class: 'btn', onclick: () => { app.save(); app.hud.toast('💾', 'Spillet er lagret', '', 'good', 1800); this.close(); } }, '💾 Lagre'),
         h('button', { class: 'btn', onclick: () => this.help() }, '❓ Slik spiller du'),
+        h('label', { class: 'btn', style: { display: 'flex', gap: '8px', alignItems: 'center', cursor: 'pointer' } }, (() => { const cb = h('input', { type: 'checkbox' }) as HTMLInputElement; cb.checked = app.world.fxEnabled; cb.addEventListener('change', () => app.world.setFx(cb.checked)); return cb; })(), 'Grafikkeffekter (glød og miniatyrpreg)'),
         h('label', { class: 'btn', style: { display: 'flex', gap: '8px', alignItems: 'center', cursor: 'pointer' } }, (() => { const cb = h('input', { type: 'checkbox' }) as HTMLInputElement; cb.checked = app.autoPause; cb.addEventListener('change', () => app.setAutoPause(cb.checked)); return cb; })(), 'Pause og forklar ved viktige hendelser'),
         app.game.state.mode === 'campaign' ? h('button', { class: 'btn', onclick: () => { this.close(); app.loadChapterSnapshot(app.game.state.chapter); } }, '↺ Start kapittelet på nytt') : null,
         app.game.state.mode === 'tutorial' ? h('button', { class: 'btn', onclick: () => { this.close(); app.newTutorial(); } }, '↺ Start opplæringen på nytt') : null,
