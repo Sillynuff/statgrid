@@ -4,6 +4,8 @@ import { PLANTS, LINES, PlantType, Voltage } from '../sim/config';
 import type { Endpoint } from '../sim/game';
 import type { GNode, GLine } from '../sim/types';
 import { surfaceY } from '../render/terrainMesh';
+import { hexCenter } from '../world/hex';
+import { UNIT_KM } from '../world/projection';
 import { fmt, fmtMW, esc } from './dom';
 import { sfx } from '../audio';
 
@@ -57,15 +59,23 @@ export class Tools {
 
   /**
    * I starten av kampanjen: vis de beste elvekraftstedene innen 22 kV-rekkevidde av Kristiania,
-   * til spilleren har bygd to elvekraftverk.
+   * til spilleren har bygd to elvekraftverk. I opplæringen: rundt byen spilleren skal forsyne nå.
    */
   refreshSuggestions() {
     const g = this.app.game, w = this.app.world;
-    const active = this.mode.kind === 'plant' && this.mode.t === 'river' && g.state.mode === 'campaign' && g.state.chapter === 0
-      && g.state.nodes.filter((n) => n.ptype === 'river').length < 2;
-    const oslo = active ? g.nodeByRef('oslo') : undefined;
+    const rivers = g.state.nodes.filter((n) => n.ptype === 'river').length;
+    const river = this.mode.kind === 'plant' && this.mode.t === 'river';
+    let near: ReturnType<typeof g.nodeByRef>;
+    if (river && g.state.mode === 'campaign' && g.state.chapter === 0 && rivers < 2) near = g.nodeByRef('oslo');
+    if (river && g.state.mode === 'tutorial' && rivers < 3) near = g.nodeByRef(rivers === 0 ? 'kongsberg' : 'skien');
+    // Opplæringen: vis de gode magasinstedene på brettet til det første magasinet er bygd
+    if (g.state.mode === 'tutorial' && this.mode.kind === 'plant' && this.mode.t === 'reservoir' && !g.state.nodes.some((n) => n.ptype === 'reservoir')) {
+      const ko = g.nodeByRef('kongsberg');
+      w.setSuggestions(ko ? g.suggestSites('reservoir', ko, 14, 3) : []);
+      return;
+    }
     // litt innenfor maks linjelengde, siden linja ikke alltid kan gå i rett linje
-    w.setSuggestions(oslo ? g.suggestSites('river', oslo, LINES.v22.maxTiles - 0.5, 3) : []);
+    w.setSuggestions(near ? g.suggestSites('river', near, LINES.v22.maxTiles - 0.5, 3) : []);
   }
 
   selectLine(v: Voltage) {
@@ -128,9 +138,11 @@ export class Tools {
     const t = this.app.terrain;
     if ('node' in ep) {
       const n = g.node(ep.node)!;
-      return new THREE.Vector3(n.i + 0.5, surfaceY(t, n.i, n.j) + 0.5, n.j + 0.5);
+      const [x, z] = hexCenter(n.i, n.j);
+      return new THREE.Vector3(x, surfaceY(t, n.i, n.j) + 0.5, z);
     }
-    return new THREE.Vector3(ep.tile[0] + 0.5, surfaceY(t, ep.tile[0], ep.tile[1]) + 0.5, ep.tile[1] + 0.5);
+    const [x, z] = hexCenter(ep.tile[0], ep.tile[1]);
+    return new THREE.Vector3(x, surfaceY(t, ep.tile[0], ep.tile[1]) + 0.5, z);
   }
 
   private onMove(e: PointerEvent) {
@@ -166,7 +178,7 @@ export class Tools {
     }
     if (m.kind === 'line') {
       const tgt = this.endpointAt(p.i, p.j);
-      if (tgt.node) w.setHover(tgt.node.i, tgt.node.j, true, tgt.node.kind === 'city' || tgt.node.kind === 'market' ? 3 : 1);
+      if (tgt.node) w.setHover(tgt.node.i, tgt.node.j, true);
       else w.setHover(p.i, p.j, true);
       if (!m.from) {
         w.setPreviewLine(null);
@@ -179,7 +191,7 @@ export class Tools {
       w.setPreviewLine(this.epPos(m.from), this.epPos(tgt.ep), plan.ok, LINES[m.v].color);
       const toName = tgt.node ? g.nodeName(tgt.node) : 'ny stasjon';
       hud.showTipAt(tx + 18, ty + 18, `<div class="tt" style="color:${LINES[m.v].color}">${LINES[m.v].short} → ${esc(toName)}</div>
-        <div class="row"><span>Lengde</span><b>${fmt(plan.km)} km${plan.seaTiles > 0.3 ? ` (${fmt(plan.seaTiles * 7)} km sjø)` : ''}</b></div>
+        <div class="row"><span>Lengde</span><b>${fmt(plan.km)} km${plan.seaTiles > 0.3 ? ` (${fmt(plan.seaTiles * UNIT_KM)} km sjø)` : ''}</b></div>
         <div class="row"><span>Kapasitet</span><b>${fmt(plan.cap)} MW</b></div>
         <div class="row"><span>Kostnad</span><b>${fmt(plan.cost)} MNOK</b></div>
         <div class="row"><span>Byggetid</span><b>${plan.weeks} uker</b></div>
@@ -193,7 +205,7 @@ export class Tools {
     this.hoverNode = n ?? null;
     this.hoverLine = l ?? null;
     if (n) {
-      w.setHover(n.i, n.j, m.kind !== 'demolish' || n.kind === 'plant' || n.kind === 'station', n.kind === 'city' || n.kind === 'market' ? 3 : 1);
+      w.setHover(n.i, n.j, m.kind !== 'demolish' || n.kind === 'plant' || n.kind === 'station');
       hud.showTipAt(tx + 18, ty + 18, this.nodeTip(n));
       el.style.cursor = 'pointer';
     } else if (l) {
@@ -254,7 +266,7 @@ export class Tools {
       const c = g.checkPlant(m.t, p.i, p.j);
       if (!c.ok) { sfx.error(); app.hud.toast('✋', c.reason ?? 'Kan ikke bygge her', '', 'bad', 2000); if (c.reason === 'Ikke nok penger') app.hud.flashStat('money'); return; }
       const n = g.placePlant(m.t, p.i, p.j);
-      if (n) { sfx.place(); app.floatText(n.i + 0.5, n.j + 0.5, `−${fmt(c.cost)} MNOK`, '#ffb3b3'); app.world.sync(); this.refreshSuggestions(); app.emitUi('placed', n); }
+      if (n) { sfx.place(); app.floatText(...hexCenter(n.i, n.j), `−${fmt(c.cost)} MNOK`, '#ffb3b3'); app.world.sync(); this.refreshSuggestions(); app.emitUi('placed', n); }
       return;
     }
     if (m.kind === 'line') {
@@ -276,7 +288,7 @@ export class Tools {
       if (l) {
         sfx.line();
         const b = g.node(l.b)!;
-        app.floatText(b.i + 0.5, b.j + 0.5, `−${fmt(plan.cost)} MNOK`, '#ffb3b3');
+        app.floatText(...hexCenter(b.i, b.j), `−${fmt(plan.cost)} MNOK`, '#ffb3b3');
         m.from = { node: l.b };
         app.world.sync();
         app.emitUi('lineBuilt', l);

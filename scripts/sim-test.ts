@@ -1,5 +1,6 @@
 import { generateTerrain } from '../src/world/terrain';
 import { Game } from '../src/sim/game';
+import { hexCenter, hexesNear } from '../src/world/hex';
 
 const terrain = generateTerrain();
 const st = Game.createState('campaign', terrain);
@@ -11,11 +12,11 @@ const oslo = g.nodeByRef('oslo')!;
 // finn beste vannkraftsted innen 9 fliser fra Oslo
 function bestSite(t: 'river' | 'reservoir', cx: number, cy: number, r: number) {
   let best: [number, number] | null = null, bq = 0;
-  for (let j = cy - r; j <= cy + r; j++)
-    for (let i = cx - r; i <= cx + r; i++) {
-      const c = g.checkPlant(t, i, j);
-      if (c.ok && c.quality > bq && Math.hypot(i - cx, j - cy) <= r) { bq = c.quality; best = [i, j]; }
-    }
+  const [x, z] = hexCenter(cx, cy);
+  hexesNear(x, z, r, (i, j) => {
+    const c = g.checkPlant(t, i, j);
+    if (c.ok && c.quality > bq) { bq = c.quality; best = [i, j]; }
+  });
   return best ? { tile: best, q: bq } : null;
 }
 const s1 = bestSite('river', oslo.i, oslo.j, 9)!;

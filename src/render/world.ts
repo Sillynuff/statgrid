@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { Terrain, T_SEA, T_LAND } from '../world/terrain';
-import { llToTile } from '../world/projection';
+import { llToWorld, WORLD_W, WORLD_H } from '../world/projection';
+import { hexCenter, worldToHex, hexDirs, HEX_CORNERS } from '../world/hex';
 import { clamp, lerp, mulberry32 } from '../world/noise';
-import { TerrainMesh, surfaceY, SEA_Y, Overlay } from './terrainMesh';
+import { Decor, propMat, at } from './decor';
+import { houseBodyGeometry, roofGeometry, churchGeometry, pierGeometry, boatGeometry } from './town';
+import { TerrainMesh, surfaceY, surfaceAt, SEA_Y, Overlay } from './terrainMesh';
 import { plantModel, stationModel, marketModel, industryModel, craneModel, solidMat, pylonGeometry, PYLON, ModelInstance, Vox } from './models';
 import type { Game } from '../sim/game';
 import type { GNode, GLine } from '../sim/types';
@@ -33,7 +36,11 @@ interface LineObj {
   len: number;
   key: string;
 }
-interface CitySlot { x: number; z: number; y: number; w: number; d: number; h: number; color: THREE.Color }
+interface CitySlot { x: number; z: number; y: number; w: number; d: number; h: number; color: THREE.Color; roof: THREE.Color; rot: number }
+/** Båt på sjøen: seiler i en liten sirkel rundt (x, z), eller ligger fortøyd ved en brygge */
+interface Boat { x: number; z: number; yaw: number; r: number; sp: number; ph: number; moored: boolean; mesh: null }
+/** Takfarger: tegl, skifer og torv */
+const ROOFS = ['#a8432f', '#a8432f', '#8e3a2a', '#4e4b4f', '#5b5a5e', '#6d5a3c'];
 interface CityVis { nodeId: number; ref: string; slots: CitySlot[]; start: number; visible: number; pop2020: number }
 
 export type MapMode = 'none' | 'load' | 'n1';
@@ -43,7 +50,11 @@ const tmpQ = new THREE.Quaternion();
 const tmpV = new THREE.Vector3();
 const tmpS = new THREE.Vector3();
 const tmpC = new THREE.Color();
+const tmpV2 = new THREE.Vector3();
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const WHITE = new THREE.Color('#ffffff');
+/** Bygninger og kraftverk skaleres opp så de fyller heksagonruta (2 enheter bred) */
+export const NODE_SCALE = 1.35;
 
 export class World {
   renderer: THREE.WebGLRenderer;
@@ -62,14 +73,17 @@ export class World {
   private particles: THREE.InstancedMesh;
   private parts: { p: THREE.Vector3; v: THREE.Vector3; life: number; max: number; size: number; color: THREE.Color; grow: number }[] = [];
   private buildings!: THREE.InstancedMesh;
+  private houses: THREE.InstancedMesh | null = null;
+  private roofs: THREE.InstancedMesh | null = null;
+  private churches: THREE.InstancedMesh | null = null;
+  private piers: THREE.InstancedMesh | null = null;
+  private boatMesh: THREE.InstancedMesh | null = null;
+  private boats: Boat[] = [];
   private lights!: THREE.InstancedMesh;
   private glows: THREE.Sprite[] = [];
   private cities: CityVis[] = [];
-  private treeTrunks!: THREE.InstancedMesh;
-  private treeCrowns!: THREE.InstancedMesh;
-  private treeTiles: Int32Array = new Int32Array(0);
-  private treeBase: THREE.Matrix4[] = [];
-  private treeColor: THREE.Color[] = [];
+  /** Trær, fjelltopper, steiner, busker og åkre */
+  decor: Decor;
   hover: THREE.LineLoop;
   ghost: THREE.Group | null = null;
   private ghostKey = '';
@@ -109,9 +123,14 @@ export class World {
     this.controls.zoomSpeed = 1.2;
     this.controls.target.set(70, 0, 180);
 
-    this.scene.background = new THREE.Color('#a9d4ee');
+    // Himmel med fargeovergang (dypere blå øverst, varm dis mot horisonten). Tåka får samme farge som disen.
+    this.skyCanvas.width = 2; this.skyCanvas.height = 256;
+    this.skyTex = new THREE.CanvasTexture(this.skyCanvas);
+    this.skyTex.colorSpace = THREE.SRGBColorSpace;
+    this.scene.background = this.skyTex;
     this.scene.fog = new THREE.Fog('#a9d4ee', 150, 600);
-    this.hemi = new THREE.HemisphereLight('#dff1ff', '#5d6a4a', 1.25);
+    this.paintSky(new THREE.Color('#a9d4ee'));
+    this.hemi = new THREE.HemisphereLight('#e4f1ff', '#7d6f4c', 1.2);
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight('#fff3dd', 2.1);
     this.sun.castShadow = true;
@@ -121,7 +140,7 @@ export class World {
     this.scene.add(this.sun, this.sun.target);
 
     this.tmesh = new TerrainMesh(terrain);
-    this.scene.add(this.tmesh.mesh, this.tmesh.water);
+    this.scene.add(this.tmesh.mesh, this.tmesh.water, this.tmesh.rivers, this.tmesh.foam);
 
     // pulser
     const pg = new THREE.BoxGeometry(0.13, 0.13, 0.13);
@@ -143,7 +162,7 @@ export class World {
     this.scene.add(this.particles);
 
     // markør for flis
-    const hg = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(1, 0, 0), new THREE.Vector3(1, 0, 1), new THREE.Vector3(0, 0, 1)]);
+    const hg = new THREE.BufferGeometry().setFromPoints(HEX_CORNERS.map(([x, z]) => new THREE.Vector3(x * 0.96, 0, z * 0.96)));
     this.hover = new THREE.LineLoop(hg, new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true }));
     this.hover.renderOrder = 10;
     this.hover.visible = false;
@@ -157,7 +176,8 @@ export class World {
     this.scene.add(this.selRing);
     this.scene.add(this.suggestGroup);
 
-    this.buildTrees();
+    this.decor = new Decor(terrain, this.tmesh);
+    this.scene.add(this.decor.group);
     this.tmesh.recolor();
 
     window.addEventListener('resize', () => this.resize(container));
@@ -173,70 +193,13 @@ export class World {
   }
 
   // ---------------------------------------------------------------- trær
-  private buildTrees() {
-    const t = this.terrain;
-    const tiles: number[] = [];
-    for (let k = 0; k < t.W * t.H; k++) if (t.forest[k]) tiles.push(k);
-    const perTile = 2;
-    const n = tiles.length * perTile;
-    const trunkG = new Vox().box(0, 0, 0, 0.06, 0.12, 0.06, '#6b4a2f').build();
-    const crownG = new Vox().box(0, 0.1, 0, 0.26, 0.16, 0.26, '#ffffff').box(0, 0.26, 0, 0.17, 0.14, 0.17, '#ffffff').box(0, 0.4, 0, 0.08, 0.1, 0.08, '#ffffff').build();
-    this.treeTrunks = new THREE.InstancedMesh(trunkG, solidMat, n);
-    this.treeCrowns = new THREE.InstancedMesh(crownG, solidMat, n);
-    this.treeTiles = new Int32Array(n);
-    let c = 0;
-    for (const k of tiles) {
-      const i = k % t.W, j = Math.floor(k / t.W);
-      for (let p = 0; p < perTile; p++) {
-        if (this.rnd() < 0.25) continue;
-        const x = i + 0.2 + this.rnd() * 0.6, z = j + 0.2 + this.rnd() * 0.6;
-        const s = 0.8 + this.rnd() * 0.7;
-        tmpM.compose(tmpV.set(x, surfaceY(t, i, j), z), tmpQ.identity(), tmpS.set(s, s, s));
-        this.treeBase.push(tmpM.clone());
-        this.treeTrunks.setMatrixAt(c, tmpM);
-        this.treeCrowns.setMatrixAt(c, tmpM);
-        const g = t.lat[k] > 66 ? 0.85 : 1;
-        const col = new THREE.Color().setHSL(0.3 + this.rnd() * 0.05, 0.45, (0.28 + this.rnd() * 0.08) * g);
-        this.treeColor.push(col);
-        this.treeCrowns.setColorAt(c, col);
-        this.treeTiles[c] = k;
-        c++;
-      }
-    }
-    this.treeTrunks.count = c;
-    this.treeCrowns.count = c;
-    this.treeTrunks.castShadow = true;
-    this.treeCrowns.castShadow = true;
-    this.treeCrowns.receiveShadow = true;
-    this.scene.add(this.treeTrunks, this.treeCrowns);
-  }
-
   private recolorTrees() {
-    const su = this.tmesh.snowSummer, wi = this.tmesh.snowWinter, b = this.tmesh.blend;
-    const white = new THREE.Color('#eef3f6');
-    for (let c = 0; c < this.treeCrowns.count; c++) {
-      const base = this.treeColor[c];
-      tmpC.copy(base);
-      const k = this.treeTiles[c];
-      const snow = su[k] + (wi[k] - su[k]) * b;
-      if (snow > 0) tmpC.lerp(white, 0.6 * snow);
-      this.treeCrowns.setColorAt(c, tmpC);
-    }
-    if (this.treeCrowns.instanceColor) this.treeCrowns.instanceColor.needsUpdate = true;
+    this.decor.recolor();
   }
 
+  /** Fjern trær, steiner og åkre rundt et punkt (der det bygges) */
   clearTreesAround(x: number, z: number, r: number) {
-    let changed = false;
-    for (let c = 0; c < this.treeCrowns.count; c++) {
-      const e = this.treeBase[c].elements;
-      if (Math.hypot(e[12] - x, e[14] - z) < r) {
-        tmpM.makeScale(0, 0, 0);
-        this.treeTrunks.setMatrixAt(c, tmpM);
-        this.treeCrowns.setMatrixAt(c, tmpM);
-        changed = true;
-      }
-    }
-    if (changed) { this.treeTrunks.instanceMatrix.needsUpdate = true; this.treeCrowns.instanceMatrix.needsUpdate = true; }
+    this.decor.clearAround(x, z, r);
   }
 
   // ---------------------------------------------------------------- byer
@@ -244,52 +207,93 @@ export class World {
     const g = this.game!;
     // rydd opp etter et eventuelt tidligere spill
     if (this.buildings) { this.scene.remove(this.buildings, this.lights); this.buildings.dispose(); this.lights.dispose(); }
+    for (const m of [this.houses, this.roofs, this.churches, this.piers, this.boatMesh]) if (m) { this.scene.remove(m); m.dispose(); }
+    this.boats = [];
     for (const s of this.glows) this.scene.remove(s);
     this.glows = [];
     this.cities = [];
     this.lastYearShown = -1;
-    for (let c = 0; c < this.treeBase.length; c++) { this.treeTrunks.setMatrixAt(c, this.treeBase[c]); this.treeCrowns.setMatrixAt(c, this.treeBase[c]); }
-    this.treeTrunks.instanceMatrix.needsUpdate = true;
-    this.treeCrowns.instanceMatrix.needsUpdate = true;
+    // Byrutene får tettstedsfarge, og lavlandet rundt får åkerlapper
+    const cityNodes = g.state.nodes.filter((x) => x.kind === 'city');
+    this.tmesh.setTints(new Map(cityNodes.map((n) => [n.j * this.terrain.W + n.i, '#c4b8a6'])));
+    this.decor.setCities(cityNodes);
+    this.decor.reset();
     const t = this.terrain;
     const palette = ['#f1efe9', '#f1efe9', '#b0413e', '#b0413e', '#e2c36b', '#c98f4b', '#8aa1b1', '#e9e2d0'];
     const slotsAll: CitySlot[] = [];
+    const churches: THREE.Matrix4[] = [];
+    const piers: THREE.Matrix4[] = [];
     for (const n of g.state.nodes.filter((x) => x.kind === 'city')) {
       const def = CITIES.find((c) => c.id === n.ref)!;
       const max = Math.round(clamp(4 + Math.sqrt(def.pop[2]) * 1.15, 5, 42));
-      const cx = n.i + 0.5, cz = n.j + 0.5;
+      const [cx, cz] = hexCenter(n.i, n.j);
       const slots: CitySlot[] = [];
       let tries = 0;
       let k = 0;
+      const y0 = surfaceY(t, n.i, n.j);
+      // Gatenettet i byen har en egen retning; husene står langs det
+      const street = this.rnd() * Math.PI;
+      // Kirka står litt utenfor sentrum
+      const ca = this.rnd() * Math.PI * 2;
+      const church = { x: cx + Math.cos(ca) * 0.42, z: cz + Math.sin(ca) * 0.42 };
       while (slots.length < max && tries < max * 12) {
         tries++;
         const ang = k * 2.39996;
-        const r = 0.18 * Math.sqrt(k) * 1.25;
+        // Byen holder seg innenfor sin egen heksagon
+        const r = 0.8 * Math.sqrt(k / max);
         k++;
         const x = cx + Math.cos(ang) * r, z = cz + Math.sin(ang) * r;
-        const ti = Math.floor(x), tj = Math.floor(z);
-        if (ti < 0 || tj < 0 || ti >= t.W || tj >= t.H) continue;
-        if (t.type[tj * t.W + ti] !== T_LAND) continue;
-        const centre = 1 - r / (0.18 * Math.sqrt(max) * 1.25 + 0.01);
+        if (t.type[n.j * t.W + n.i] !== T_LAND) continue;
+        if (Math.hypot(x - church.x, z - church.z) < 0.2) continue;
+        const centre = 1 - r / 0.85;
         const big = def.pop[2] > 150 ? 1 : def.pop[2] > 50 ? 0.5 : 0.2;
-        const h = 0.14 + this.rnd() * 0.12 + centre * centre * big * (0.4 + this.rnd() * 0.6);
-        const w = 0.13 + this.rnd() * 0.09;
-        const tall = h > 0.5;
+        const h = 0.12 + this.rnd() * 0.08 + centre * centre * big * (0.4 + this.rnd() * 0.6);
+        const w = (0.1 + this.rnd() * 0.06) * 1.25;
+        const tall = h > 0.4;
         const col = new THREE.Color(tall ? (this.rnd() < 0.5 ? '#9fb7c9' : '#d8d8d2') : palette[Math.floor(this.rnd() * palette.length)]);
-        slots.push({ x, z, y: surfaceY(t, ti, tj), w, d: w * (0.8 + this.rnd() * 0.5), h, color: col });
+        const roof = new THREE.Color(ROOFS[Math.floor(this.rnd() * ROOFS.length)]);
+        const rot = street + (this.rnd() < 0.5 ? 0 : Math.PI / 2) + (this.rnd() - 0.5) * 0.15;
+        slots.push({ x, z, y: y0, w, d: w * (1.1 + this.rnd() * 0.5), h, color: col, roof, rot });
       }
       this.cities.push({ nodeId: n.id, ref: def.id, slots, start: slotsAll.length, visible: 0, pop2020: def.pop[2] });
       slotsAll.push(...slots);
-      this.clearTreesAround(cx, cz, 1.6 + Math.sqrt(max) * 0.12);
+      churches.push(at(church.x, y0, church.z, 1.15, 1.15, 1.15, street));
+      this.clearTreesAround(cx, cz, 1.05);
+      // Havn: brygge og fortøyde båter mot sjøen
+      const dirs = hexDirs(n.j);
+      for (let d = 0; d < 6; d++) {
+        const ni = n.i + dirs[d][0], nj = n.j + dirs[d][1];
+        if (ni < 0 || nj < 0 || ni >= t.W || nj >= t.H || t.type[nj * t.W + ni] !== T_SEA) continue;
+        const a = HEX_CORNERS[d], b = HEX_CORNERS[(d + 1) % 6];
+        const ux = (a[0] + b[0]) / 2, uz = (a[1] + b[1]) / 2; // ut mot sjøen (lengde 1)
+        const yaw = Math.atan2(ux, uz);
+        piers.push(at(cx + ux * 0.8, SEA_Y, cz + uz * 0.8, 1, 1, 1, yaw));
+        const side = this.rnd() < 0.5 ? 1 : -1;
+        this.boats.push({ x: cx + ux * 1.15 + uz * 0.14 * side, z: cz + uz * 1.15 - ux * 0.14 * side, yaw: yaw + Math.PI / 2 * side * 0.1, r: 0, sp: 0, ph: this.rnd() * 6.28, moored: true, mesh: null });
+        break;
+      }
     }
     const bg = new Vox().box(0, 0, 0, 1, 1, 1, '#ffffff').box(0, 1, 0, 1.06, 0.08, 1.06, '#bbbbbb').build();
     this.buildings = new THREE.InstancedMesh(bg, solidMat, slotsAll.length);
-    this.buildings.castShadow = true;
-    this.buildings.receiveShadow = true;
+    this.houses = new THREE.InstancedMesh(houseBodyGeometry(), propMat, slotsAll.length);
+    this.roofs = new THREE.InstancedMesh(roofGeometry(), propMat, slotsAll.length);
+    for (const m of [this.buildings, this.houses, this.roofs]) { m.castShadow = true; m.receiveShadow = true; }
     const lg = new THREE.BoxGeometry(1, 1, 1);
     this.lights = new THREE.InstancedMesh(lg, new THREE.MeshBasicMaterial({ color: '#ffd977' }), slotsAll.length * 2);
-    for (let s = 0; s < slotsAll.length; s++) this.buildings.setColorAt(s, slotsAll[s].color);
-    this.scene.add(this.buildings, this.lights);
+    for (let s = 0; s < slotsAll.length; s++) {
+      this.buildings.setColorAt(s, slotsAll[s].color);
+      this.houses.setColorAt(s, slotsAll[s].color);
+      this.roofs.setColorAt(s, slotsAll[s].roof);
+    }
+    this.churches = new THREE.InstancedMesh(churchGeometry(), propMat, Math.max(1, churches.length));
+    churches.forEach((m, i) => this.churches!.setMatrixAt(i, m));
+    this.churches.count = churches.length;
+    this.piers = new THREE.InstancedMesh(pierGeometry(), propMat, Math.max(1, piers.length));
+    piers.forEach((m, i) => this.piers!.setMatrixAt(i, m));
+    this.piers.count = piers.length;
+    for (const m of [this.churches, this.piers]) { m.castShadow = true; m.receiveShadow = true; }
+    this.scene.add(this.buildings, this.houses, this.roofs, this.lights, this.churches, this.piers);
+    this.buildBoats();
     // glød
     const cvs = document.createElement('canvas');
     cvs.width = cvs.height = 64;
@@ -303,7 +307,8 @@ export class World {
     for (const c of this.cities) {
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 }));
       const n = g.node(c.nodeId)!;
-      sp.position.set(n.i + 0.5, surfaceY(t, n.i, n.j) + 0.6, n.j + 0.5);
+      const [gx, gz] = hexCenter(n.i, n.j);
+      sp.position.set(gx, surfaceY(t, n.i, n.j) + 0.6, gz);
       this.glows.push(sp);
       this.scene.add(sp);
     }
@@ -324,13 +329,70 @@ export class World {
       for (let s = 0; s < c.slots.length; s++) {
         const sl = c.slots[s];
         const vis = s < c.visible;
-        const hh = sl.h * (sl.h > 0.4 ? 0.25 + 0.75 * era : 0.7 + 0.3 * era) * (frac > 1 ? frac : 1);
-        tmpM.compose(tmpV.set(sl.x, sl.y, sl.z), tmpQ.identity(), tmpS.set(vis ? sl.w : 0, vis ? hh : 0, vis ? sl.d : 0));
+        const hh = this.slotHeight(sl, era) * (frac > 1 ? frac : 1);
+        // Høye bygg (blokker) kommer først når byen er stor nok; før det er alt småhus med saltak
+        const tower = vis && this.isTower(sl, era);
+        const house = vis && !tower;
+        tmpQ.setFromAxisAngle(UP_AXIS, sl.rot);
+        tmpM.compose(tmpV.set(sl.x, sl.y, sl.z), tmpQ, tmpS.set(tower ? sl.w : 0, tower ? hh : 0, tower ? sl.d : 0));
         this.buildings.setMatrixAt(c.start + s, tmpM);
+        tmpM.compose(tmpV.set(sl.x, sl.y, sl.z), tmpQ, tmpS.set(house ? sl.w : 0, house ? hh : 0, house ? sl.d : 0));
+        this.houses!.setMatrixAt(c.start + s, tmpM);
+        tmpM.compose(tmpV.set(sl.x, sl.y + hh, sl.z), tmpQ, tmpS.set(house ? sl.w * 1.12 : 0, house ? sl.w * 0.55 : 0, house ? sl.d * 1.06 : 0));
+        this.roofs!.setMatrixAt(c.start + s, tmpM);
       }
     }
     this.buildings.instanceMatrix.needsUpdate = true;
+    this.houses!.instanceMatrix.needsUpdate = true;
+    this.roofs!.instanceMatrix.needsUpdate = true;
     if (this.buildings.instanceColor) this.buildings.instanceColor.needsUpdate = true;
+  }
+
+  private slotHeight(sl: CitySlot, era: number) {
+    return sl.h * (sl.h > 0.4 ? 0.25 + 0.75 * era : 0.7 + 0.3 * era);
+  }
+  private isTower(sl: CitySlot, era: number) {
+    return sl.h > 0.4 && this.slotHeight(sl, era) > 0.3;
+  }
+
+  /** Seilbåter langs kysten og fortøyde båter ved bryggene */
+  private buildBoats() {
+    const t = this.terrain;
+    const rnd = mulberry32(5);
+    for (let j = 0; j < t.H; j++)
+      for (let i = 0; i < t.W; i++) {
+        const k = j * t.W + i;
+        if (t.type[k] !== T_SEA || t.dLand[k] < 3 || t.dLand[k] > 9 || rnd() > 0.035) continue;
+        const [x, z] = hexCenter(i, j);
+        this.boats.push({ x, z, yaw: 0, r: 0.45 + rnd() * 0.4, sp: (0.08 + rnd() * 0.1) * (rnd() < 0.5 ? 1 : -1), ph: rnd() * 6.28, moored: false, mesh: null });
+      }
+    this.boatMesh = new THREE.InstancedMesh(boatGeometry(), propMat, Math.max(1, this.boats.length));
+    this.boatMesh.count = this.boats.length;
+    this.boatMesh.castShadow = true;
+    this.boatMesh.frustumCulled = false;
+    this.scene.add(this.boatMesh);
+    this.updateBoats();
+  }
+
+  private updateBoats() {
+    const m = this.boatMesh;
+    if (!m) return;
+    for (let b = 0; b < this.boats.length; b++) {
+      const o = this.boats[b];
+      const bob = Math.sin(this.time * 1.6 + o.ph) * 0.012;
+      const roll = Math.sin(this.time * 1.3 + o.ph) * 0.06;
+      let x = o.x, z = o.z, yaw = o.yaw;
+      if (!o.moored) {
+        const a = o.ph + this.time * o.sp;
+        x += Math.cos(a) * o.r; z += Math.sin(a) * o.r;
+        // Baugen peker langs sirkelen
+        yaw = Math.atan2(-Math.sin(a) * Math.sign(o.sp), Math.cos(a) * Math.sign(o.sp));
+      }
+      tmpQ.setFromEuler(new THREE.Euler(0, yaw, roll, 'YXZ'));
+      tmpM.compose(tmpV.set(x, SEA_Y + 0.005 + bob, z), tmpQ, tmpS.set(1.3, 1.3, 1.3));
+      m.setMatrixAt(b, tmpM);
+    }
+    m.instanceMatrix.needsUpdate = true;
   }
 
   private updateCityLights() {
@@ -346,8 +408,11 @@ export class World {
       for (let s = 0; s < c.visible; s++) {
         const sl = c.slots[s];
         if (!on || flicker === 0 || (n.blackout && s / c.visible > ratio)) continue;
-        const hh = sl.h * (sl.h > 0.4 ? 0.25 + 0.75 * era : 0.7 + 0.3 * era);
-        tmpM.compose(tmpV.set(sl.x, sl.y + hh * 0.55, sl.z + sl.d * 0.5 + 0.005), tmpQ.identity(), tmpS.set(sl.w * 0.55, Math.min(0.08, hh * 0.3), 0.012));
+        const hh = this.slotHeight(sl, era);
+        // Opplyst vindu på langveggen, dreid med huset
+        tmpQ.setFromAxisAngle(UP_AXIS, sl.rot);
+        tmpV.set(0, hh * 0.5, sl.d * 0.5 + 0.006).applyQuaternion(tmpQ).add(tmpV2.set(sl.x, sl.y, sl.z));
+        tmpM.compose(tmpV, tmpQ, tmpS.set(sl.w * 0.55, Math.min(0.06, hh * 0.35), 0.012));
         this.lights.setMatrixAt(li++, tmpM);
       }
       const sp = this.glows[ci];
@@ -361,6 +426,30 @@ export class World {
     this.lights.instanceMatrix.needsUpdate = true;
   }
 
+  // ---------------------------------------------------------------- spillbrett
+  private board: { x: number; z: number; r: number } | null = null;
+
+  /**
+   * Begrens spillet til et lite brett (opplæringen). Rutene utenfor tones ned uten pynt,
+   * og kameraet holder seg over brettet. null = hele kartet.
+   */
+  setBoard(b: { x: number; z: number; r: number } | null) {
+    this.board = b;
+    let off: Set<number> | null = null;
+    if (b) {
+      off = new Set();
+      const t = this.terrain;
+      for (let j = 0; j < t.H; j++)
+        for (let i = 0; i < t.W; i++) {
+          const [x, z] = hexCenter(i, j);
+          if (Math.hypot(x - b.x, z - b.z) > b.r) off.add(j * t.W + i);
+        }
+    }
+    this.tmesh.setOffBoard(off);
+    this.decor.setOffBoard(off);
+    this.controls.maxDistance = b ? 70 : 300;
+  }
+
   // ---------------------------------------------------------------- spill-kobling
   setGame(g: Game) {
     this.game = g;
@@ -369,27 +458,29 @@ export class World {
     this.nodeObjs.clear();
     this.lineObjs.clear();
     this.buildCities();
-    for (const n of g.state.nodes) if (n.kind === 'plant' || n.kind === 'station') this.clearTreesAround(n.i + 0.5, n.j + 0.5, 1.1);
+    for (const n of g.state.nodes) if (n.kind === 'plant' || n.kind === 'station') this.clearTreesAround(...hexCenter(n.i, n.j), 1.05);
     g.on('built', (p) => {
       if (p.node) {
         const n = p.node as GNode;
-        this.burst(n.i + 0.5, surfaceY(this.terrain, n.i, n.j) + 0.3, n.j + 0.5, p.done ? '#ffe066' : '#d9d0c0', p.done ? 26 : 14);
-        if (p.started) this.clearTreesAround(n.i + 0.5, n.j + 0.5, 1.1);
+        const [bx, bz] = hexCenter(n.i, n.j);
+        this.burst(bx, surfaceY(this.terrain, n.i, n.j) + 0.3, bz, p.done ? '#ffe066' : '#d9d0c0', p.done ? 26 : 14);
+        if (p.started) this.clearTreesAround(bx, bz, 1.05);
       }
       if (p.line && p.done) {
         const l = p.line as GLine;
         const o = this.lineObjs.get(l.id);
         if (o) for (let k = 0; k < 8; k++) { const q = this.pathAt(o, k / 7); this.burst(q.x, q.y, q.z, '#ffe066', 4); }
       }
-      if (p.a) this.clearTreesAround(p.a.i + 0.5, p.a.j + 0.5, 0.8);
-      if (p.b) this.clearTreesAround(p.b.i + 0.5, p.b.j + 0.5, 0.8);
+      if (p.a) this.clearTreesAround(...hexCenter(p.a.i, p.a.j), 1.05);
+      if (p.b) this.clearTreesAround(...hexCenter(p.b.i, p.b.j), 1.05);
     });
     this.sync();
   }
 
   nodeTop(n: GNode): THREE.Vector3 {
     const y = surfaceY(this.terrain, n.i, n.j);
-    return new THREE.Vector3(n.i + 0.5, y, n.j + 0.5);
+    const [x, z] = hexCenter(n.i, n.j);
+    return new THREE.Vector3(x, y, z);
   }
 
   private makeNodeObj(n: GNode): NodeObj {
@@ -406,6 +497,7 @@ export class World {
     else model = new THREE.Group();
     model.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
     group.add(model);
+    group.scale.setScalar(NODE_SCALE);
     const p = this.nodeTop(n);
     group.position.copy(p);
     group.rotation.y = n.kind === 'plant' ? ((n.id * 1.7) % 4) * (Math.PI / 2) * 0 : 0;
@@ -450,7 +542,7 @@ export class World {
     const A = g.node(l.a)!, B = g.node(l.b)!;
     const spec = PYLON[l.v];
     const par = this.parallelIndex(l);
-    const ax = A.i + 0.5, az = A.j + 0.5, bx = B.i + 0.5, bz = B.j + 0.5;
+    const [ax, az] = hexCenter(A.i, A.j), [bx, bz] = hexCenter(B.i, B.j);
     const dx = bx - ax, dz = bz - az;
     const len = Math.hypot(dx, dz);
     const px = -dz / len, pz = dx / len;
@@ -463,7 +555,7 @@ export class World {
       const u = s / spans;
       const x = ax + dx * u + px * off * (s === 0 || s === spans ? 0.3 : 1);
       const z = az + dz * u + pz * off * (s === 0 || s === spans ? 0.3 : 1);
-      const ti = Math.floor(x), tj = Math.floor(z);
+      const [ti, tj] = worldToHex(x, z);
       const k = clamp(tj, 0, t.H - 1) * t.W + clamp(ti, 0, t.W - 1);
       const sea = t.type[k] === T_SEA;
       const ground = surfaceY(t, ti, tj);
@@ -504,7 +596,7 @@ export class World {
       const yaw = Math.atan2(dx, dz);
       tmpQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
       pl.forEach((a, idx) => {
-        const ground = surfaceY(t, Math.floor(a.p.x), Math.floor(a.p.z));
+        const ground = surfaceAt(t, a.p.x, a.p.z);
         tmpM.compose(tmpV.set(a.p.x, ground, a.p.z), tmpQ, tmpS.set(1, 1, 1));
         pylons!.setMatrixAt(idx, tmpM);
       });
@@ -605,14 +697,30 @@ export class World {
     this.tmesh.applyBlend(s);
     this.recolorTrees();
     const sky = new THREE.Color('#a9d4ee').lerp(new THREE.Color('#7d93b4'), s * 0.75);
-    (this.scene.background as THREE.Color).copy(sky);
-    (this.scene.fog as THREE.Fog).color.copy(sky);
+    this.paintSky(sky);
     this.sun.intensity = lerp(2.3, 1.15, s);
-    this.sun.color.set('#fff3dd').lerp(new THREE.Color('#ffd0a0'), s * 0.7);
+    this.sun.color.set('#fff2da').lerp(new THREE.Color('#ffd0a0'), s * 0.7);
     this.hemi.intensity = lerp(1.25, 1.0, s);
     this.sunElev = lerp(1.0, 0.42, s);
   }
   private sunElev = 1;
+  private skyCanvas = document.createElement('canvas');
+  private skyTex!: THREE.CanvasTexture;
+
+  /** Tegn himmelen ut fra grunnfargen, og gi tåka samme farge som disen i horisonten */
+  private paintSky(sky: THREE.Color) {
+    const top = sky.clone().offsetHSL(0.01, 0.12, -0.14);
+    const haze = sky.clone().lerp(new THREE.Color('#f4ead6'), 0.42);
+    const ctx = this.skyCanvas.getContext('2d')!;
+    const g = ctx.createLinearGradient(0, 0, 0, 256);
+    g.addColorStop(0, '#' + top.getHexString());
+    g.addColorStop(0.55, '#' + sky.getHexString());
+    g.addColorStop(1, '#' + haze.getHexString());
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 2, 256);
+    this.skyTex.needsUpdate = true;
+    (this.scene.fog as THREE.Fog).color.copy(haze);
+  }
   /** Gjeldende overgang mellom sommer (0) og vinter (1); -1 før første setSeason */
   private seasonBlend = -1;
   private seasonTarget = 0;
@@ -630,8 +738,8 @@ export class World {
     this.focusAnim = { from: this.controls.target.clone(), to, d0: this.camera.position.distanceTo(this.controls.target), d1, t: 0 };
   }
   focusLL(lon: number, lat: number, dist?: number, instant = false) {
-    const [i, j] = llToTile(lon, lat);
-    this.focusTile(i, j, dist, instant);
+    const [x, z] = llToWorld(lon, lat);
+    this.focusTile(x, z, dist, instant);
   }
   setView(polar: number, azimuth = 0) {
     const d = this.camera.position.distanceTo(this.controls.target);
@@ -652,17 +760,16 @@ export class World {
     for (let s = 0; s < 6000; s++) {
       const p = o.clone().addScaledVector(d, s * stepLen);
       if (p.y < -2) break;
-      const i = Math.floor(p.x), j = Math.floor(p.z);
-      const h = i >= 0 && j >= 0 && i < t.W && j < t.H ? surfaceY(t, i, j) : SEA_Y;
+      const h = surfaceAt(t, p.x, p.z);
       if (p.y <= h) {
         // finjuster
         let a = prev, b = p;
         for (let r = 0; r < 6; r++) {
           const m = a.clone().lerp(b, 0.5);
-          const hm = surfaceY(t, Math.floor(m.x), Math.floor(m.z));
+          const hm = surfaceAt(t, m.x, m.z);
           if (m.y <= hm) b = m; else a = m;
         }
-        const ii = Math.floor(b.x), jj = Math.floor(b.z);
+        const [ii, jj] = worldToHex(b.x, b.z);
         if (ii < 0 || jj < 0 || ii >= t.W || jj >= t.H) return null;
         return { x: b.x, z: b.z, i: ii, j: jj, y: surfaceY(t, ii, jj) };
       }
@@ -696,7 +803,8 @@ export class World {
     }
     for (const s of sites) {
       const g = new THREE.Group();
-      g.position.set(s.i + 0.5, surfaceY(this.terrain, s.i, s.j) + 0.06, s.j + 0.5);
+      const [sx, sz] = hexCenter(s.i, s.j);
+      g.position.set(sx, surfaceY(this.terrain, s.i, s.j) + 0.06, sz);
       const rg = new THREE.RingGeometry(0.75, 0.95, 40);
       rg.rotateX(-Math.PI / 2);
       const ring = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ color: 0x7dffd0, transparent: true, opacity: 0.9, depthTest: false }));
@@ -710,12 +818,11 @@ export class World {
     }
   }
 
-  setHover(i: number | null, j: number | null, ok = true, size = 1) {
+  setHover(i: number | null, j: number | null, ok = true) {
     if (i === null || j === null) { this.hover.visible = false; return; }
     const y = surfaceY(this.terrain, i, j) + 0.03;
-    const off = (size - 1) / 2;
-    this.hover.position.set(i - off, y, j - off);
-    this.hover.scale.set(size, 1, size);
+    const [x, z] = hexCenter(i, j);
+    this.hover.position.set(x, y, z);
     (this.hover.material as THREE.LineBasicMaterial).color.set(ok ? '#7dff9a' : '#ff6b6b');
     this.hover.visible = true;
   }
@@ -732,11 +839,13 @@ export class World {
           const mesh = m as THREE.Mesh;
           if (mesh.isMesh) mesh.material = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.6, depthWrite: false, emissive: new THREE.Color('#203040') });
         });
+        this.ghost.scale.setScalar(NODE_SCALE);
         this.scene.add(this.ghost);
       }
     }
     if (this.ghost) {
-      this.ghost.position.set(i + 0.5, surfaceY(this.terrain, i, j), j + 0.5);
+      const [x, z] = hexCenter(i, j);
+      this.ghost.position.set(x, surfaceY(this.terrain, i, j), z);
       this.ghost.traverse((m) => {
         const mesh = m as THREE.Mesh;
         if (mesh.isMesh) (mesh.material as THREE.MeshLambertMaterial).emissive.set(ok ? '#1d4d2a' : '#6a1010');
@@ -761,7 +870,7 @@ export class World {
     if (n) {
       const p = this.nodeTop(n);
       this.selRing.position.set(p.x, p.y + 0.05, p.z);
-      const s = n.kind === 'city' || n.kind === 'market' ? 1.6 : 0.9;
+      const s = 0.95;
       this.selRing.scale.set(s, 1, s);
       this.selRing.visible = true;
     } else this.selRing.visible = false;
@@ -800,7 +909,12 @@ export class World {
     }
     // hold målet innenfor kartet
     const tg = this.controls.target;
-    const cx = clamp(tg.x, 0, this.terrain.W), cz = clamp(tg.z, 0, this.terrain.H);
+    let cx = clamp(tg.x, 0, WORLD_W), cz = clamp(tg.z, 0, WORLD_H);
+    if (this.board) {
+      // På opplæringsbrettet holder kameraet seg over brettet
+      const b = this.board, dx = cx - b.x, dz = cz - b.z, d = Math.hypot(dx, dz), m = b.r * 0.85;
+      if (d > m) { cx = b.x + dx / d * m; cz = b.z + dz / d * m; }
+    }
     if (cx !== tg.x || cz !== tg.z) { this.camera.position.x += cx - tg.x; this.camera.position.z += cz - tg.z; tg.x = cx; tg.z = cz; }
     this.controls.update();
 
@@ -809,7 +923,8 @@ export class World {
     const sh = clamp(dist * 0.85, 25, 150);
     const sc = this.sun.shadow.camera as THREE.OrthographicCamera;
     if (Math.abs(sc.right - sh) > 1) { sc.left = -sh; sc.right = sh; sc.top = sh; sc.bottom = -sh; sc.near = 1; sc.far = 400; sc.updateProjectionMatrix(); }
-    this.sun.position.set(tg.x - 60, 70 * this.sunElev + 20, tg.z + 40);
+    // Sola litt lavere enn før gir lengre skygger og mer relieff i terrenget
+    this.sun.position.set(tg.x - 65, 58 * this.sunElev + 16, tg.z + 45);
     this.sun.target.position.copy(tg);
     const fog = this.scene.fog as THREE.Fog;
     fog.near = dist * 1.6 + 40;
@@ -822,6 +937,9 @@ export class World {
       this.updateLines();
     }
     this.updateParticles(dt);
+    this.updateBoats();
+    this.tmesh.waterTime.value = this.time;
+    (this.tmesh.foam.material as THREE.MeshBasicMaterial).opacity = 0.42 + 0.16 * Math.sin(this.time * 1.1);
     this.selRing.rotation.y += dt * 0.6;
     (this.selRing.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.3 * Math.sin(this.time * 4);
     this.suggestGroup.children.forEach((m, idx) => {
@@ -833,7 +951,7 @@ export class World {
       arrow.position.y = 1.6 + Math.sin(this.time * 3 + idx) * 0.25;
       arrow.rotation.y += dt * 1.5;
     });
-    (this.tmesh.water.material as THREE.MeshPhongMaterial).color.setHSL(0.56, 0.55, 0.4 + Math.sin(this.time * 0.6) * 0.01);
+    (this.tmesh.water.material as THREE.MeshPhongMaterial).color.setHSL(0.545, 0.6, 0.46 + Math.sin(this.time * 0.6) * 0.012);
     for (const cb of this.onUpdateCallbacks) cb(dt);
   }
 
@@ -938,8 +1056,7 @@ export class World {
     this.tmesh.setOverlay(ov, q);
     this.recolorTrees();
     const dim = ov !== 'none';
-    this.treeCrowns.visible = !dim;
-    this.treeTrunks.visible = !dim;
+    this.decor.setVisible(!dim);
   }
 
   render() {

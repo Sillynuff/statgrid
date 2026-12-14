@@ -1,13 +1,19 @@
 import * as THREE from 'three';
 import { Terrain, T_SEA, T_LAND, T_FOREIGN, T_LAKE } from '../world/terrain';
 import { clamp, lerp, valueNoise } from '../world/noise';
+import { hexDirs, hexCenter, HEX_CORNERS, worldToHex } from '../world/hex';
+import { WORLD_W, WORLD_H } from '../world/projection';
 
-export const VH = 0.5; // høyde per nivå
+/** Høyde per nivå. Lavere enn rutebredden tilsier, så fjellene blir terrasser og ikke søyler. */
+export const VH = 0.3;
 export const SEA_Y = -0.08;
+/** Avfasingen på rutekanten: toppflaten går ut til BEVEL_IN av radien, og kanten faller BEVEL_H */
+export const BEVEL_IN = 0.86;
+export const BEVEL_H = 0.07;
 
 export function tileTop(t: Terrain, k: number): number {
   const ty = t.type[k];
-  if (ty === T_SEA) return t.level[k] * 0.35;
+  if (ty === T_SEA) return t.level[k] * 0.25;
   return t.level[k] * VH;
 }
 /** Overflatehøyde der man kan plassere ting (vannflate for sjø) */
@@ -15,6 +21,12 @@ export function surfaceY(t: Terrain, i: number, j: number): number {
   if (i < 0 || j < 0 || i >= t.W || j >= t.H) return SEA_Y;
   const k = j * t.W + i;
   return t.type[k] === T_SEA ? SEA_Y : tileTop(t, k);
+}
+
+/** Overflatehøyde i et verdenspunkt (x, z) */
+export function surfaceAt(t: Terrain, x: number, z: number): number {
+  const [i, j] = worldToHex(x, z);
+  return surfaceY(t, i, j);
 }
 
 export type Overlay = 'none' | 'river' | 'hydro' | 'wind' | 'offshore' | 'solar' | 'coast';
@@ -25,9 +37,10 @@ const hex = (h: string): RGB => {
   return [c.r, c.g, c.b];
 };
 const C = {
-  grass: hex('#86b85a'), grassN: hex('#9fb06c'), forest: hex('#5f9348'), heath: hex('#9d9d6e'),
-  rock: hex('#8f8a82'), snow: hex('#f3f6fa'), beach: hex('#d9cc95'), river: hex('#4fa6d8'), lake: hex('#5aaee0'),
-  seaShallow: hex('#5e9c9a'), seaDeep: hex('#1f4a6e'), foreignDark: hex('#7d8794'), foreignLight: hex('#a9b1bc'),
+  // Brettspillpalett: mettede, varme farger med tydelige soner
+  grass: hex('#8fc457'), grassN: hex('#a9bd6a'), forest: hex('#5c9b46'), heath: hex('#b0a46a'),
+  rock: hex('#9b8f86'), snow: hex('#f5f8fc'), beach: hex('#ead79c'), lake: hex('#5cc0e6'),
+  seaShallow: hex('#4fc3bb'), seaDeep: hex('#245a8a'), foreignDark: hex('#b1aa9b'), foreignLight: hex('#dcd6c7'),
 };
 const mix = (a: RGB, b: RGB, t: number): RGB => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
 
@@ -43,9 +56,107 @@ function heat(q: number): RGB {
   return stops[stops.length - 1][1];
 }
 
+const C_RIVER_SUMMER = new THREE.Color('#3f9bd6');
+const C_RIVER_WINTER = new THREE.Color('#cfe4f0');
+/** Bredden på elvebåndet (verdensenheter; ruta er 2 bred) */
+const RIVER_W = 0.34;
+
+/**
+ * Elvebånd: fra midten av hver elverute ut til kanten mot hver nabo elva renner til.
+ * Er naboen lavere (land eller vann), tegnes en foss ned langs kanten.
+ */
+function buildRiverGeometry(t: Terrain): THREE.BufferGeometry {
+  const W = t.W, H = t.H;
+  const pos: number[] = [], nor: number[] = [], idx: number[] = [];
+  const quad = (a: number[], b: number[], c: number[], d: number[], n: number[]) => {
+    const base = pos.length / 3;
+    for (const v of [a, b, c, d]) { pos.push(v[0], v[1], v[2]); nor.push(n[0], n[1], n[2]); }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+  const lift = 0.02;
+  for (let j = 0; j < H; j++) {
+    const dirs = hexDirs(j);
+    for (let i = 0; i < W; i++) {
+      const k = j * W + i, links = t.riverLinks[k];
+      if (!links) continue;
+      const y = tileTop(t, k) + lift;
+      const [cx, cz] = hexCenter(i, j);
+      // Ledd i midten (sekskant), så båndene møtes pent
+      const base = pos.length / 3;
+      pos.push(cx, y, cz); nor.push(0, 1, 0);
+      for (let c = 0; c < 6; c++) {
+        pos.push(cx + HEX_CORNERS[c][0] * RIVER_W * 0.5, y, cz + HEX_CORNERS[c][1] * RIVER_W * 0.5); nor.push(0, 1, 0);
+      }
+      for (let c = 0; c < 6; c++) idx.push(base, base + 1 + ((c + 1) % 6), base + 1 + c);
+      for (let d = 0; d < 6; d++) {
+        if (!(links & (1 << d))) continue;
+        const a = HEX_CORNERS[d], b = HEX_CORNERS[(d + 1) % 6];
+        const mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2; // kantmidtpunkt (avstand 1 fra midten)
+        const ux = mx, uz = mz; // enhetsvektor ut mot naboen
+        const px = -uz * RIVER_W * 0.5, pz = ux * RIVER_W * 0.5;
+        // Flatt over toppen, så ned langs avfasingen til kanten
+        const ix = cx + mx * BEVEL_IN, iz = cz + mz * BEVEL_IN;
+        const ex = cx + mx, ez = cz + mz, ey = y - BEVEL_H;
+        quad([cx - px, y, cz - pz], [cx + px, y, cz + pz], [ix + px, y, iz + pz], [ix - px, y, iz - pz], [0, 1, 0]);
+        quad([ix - px, y, iz - pz], [ix + px, y, iz + pz], [ex + px, ey, ez + pz], [ex - px, ey, ez - pz], [ux * 0.5, 0.86, uz * 0.5]);
+        // Foss ned mot lavere nabo
+        const ni = i + dirs[d][0], nj = j + dirs[d][1];
+        if (ni < 0 || nj < 0 || ni >= W || nj >= H) continue;
+        const nk = nj * W + ni;
+        const ny = t.type[nk] === T_SEA ? SEA_Y + lift : tileTop(t, nk) - BEVEL_H + lift;
+        if (ny < ey - 0.01) quad([ex - px, ey, ez - pz], [ex + px, ey, ez + pz], [ex + px, ny, ez + pz], [ex - px, ny, ez - pz], [ux, 0, uz]);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setIndex(idx);
+  return g;
+}
+
+/**
+ * Skum langs kysten: en stripe innerst i hver sjørute langs kanten mot land.
+ * Hvit ytterst mot land, svart (usynlig med additiv blanding) innover, så den tones ut.
+ */
+function buildFoamGeometry(t: Terrain): THREE.BufferGeometry {
+  const pos: number[] = [], col: number[] = [], idx: number[] = [];
+  const y = SEA_Y + 0.006, IN = 0.8;
+  for (let j = 0; j < t.H; j++) {
+    const dirs = hexDirs(j);
+    for (let i = 0; i < t.W; i++) {
+      if (t.type[j * t.W + i] !== T_SEA) continue;
+      const [cx, cz] = hexCenter(i, j);
+      for (let d = 0; d < 6; d++) {
+        const ni = i + dirs[d][0], nj = j + dirs[d][1];
+        if (ni < 0 || nj < 0 || ni >= t.W || nj >= t.H) continue;
+        const nt = t.type[nj * t.W + ni];
+        if (nt === T_SEA || nt === T_LAKE) continue;
+        const a = HEX_CORNERS[d], b = HEX_CORNERS[(d + 1) % 6];
+        const base = pos.length / 3;
+        pos.push(cx + a[0], y, cz + a[1], cx + b[0], y, cz + b[1], cx + b[0] * IN, y, cz + b[1] * IN, cx + a[0] * IN, y, cz + a[1] * IN);
+        col.push(1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0);
+        idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx);
+  return g;
+}
+
 export class TerrainMesh {
   mesh: THREE.Mesh;
   water: THREE.Mesh;
+  /** Elvene som smale bånd oppå landrutene, med fosser der elva går ned et nivå */
+  rivers: THREE.Mesh;
+  /** Skum langs kysten (pulserer svakt) */
+  foam: THREE.Mesh;
+  /** Tid for bølgemønsteret i vannet */
+  waterTime = { value: 0 };
+  private riverMat: THREE.MeshLambertMaterial;
   private t: Terrain;
   private vTile: Uint32Array;
   private vShade: Float32Array;
@@ -60,6 +171,10 @@ export class TerrainMesh {
   blend = 0;
   overlay: Overlay = 'none';
   overlayQuality: ((i: number, j: number) => number) | null = null;
+  /** Fargetone for enkeltruter (f.eks. tettsted på byrutene), blandes inn før snøen */
+  private tints = new Map<number, RGB>();
+  /** Ruter utenfor spillbrettet (opplæringen): tegnes som nedtonet pergament */
+  private offBoard: Set<number> | null = null;
 
   constructor(t: Terrain) {
     this.t = t;
@@ -70,44 +185,63 @@ export class TerrainMesh {
     this.jitter = new Float32Array(W * H);
     for (let k = 0; k < W * H; k++) this.jitter[k] = valueNoise((k % W) * 0.9, Math.floor(k / W) * 0.9, 3) * 0.5 + Math.random() * 0.5;
 
-    const quad = (p: number[][], n: number[], k: number, sh: number[]) => {
-      const base = pos.length / 3;
-      for (let q = 0; q < 4; q++) {
-        pos.push(p[q][0], p[q][1], p[q][2]);
-        nor.push(n[0], n[1], n[2]);
-        tileIdx.push(k);
-        shade.push(sh[q]);
-      }
-      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    const vert = (x: number, y: number, z: number, n: number[], k: number, sh: number) => {
+      pos.push(x, y, z);
+      nor.push(n[0], n[1], n[2]);
+      tileIdx.push(k);
+      shade.push(sh);
+      return pos.length / 3 - 1;
     };
+    const UP = [0, 1, 0];
+    // Lys på sidene etter hvilken vei de vender (sola står i sørvest, sett fra kameraet i sør)
+    const sideLightFor = (nx: number, nz: number) => 0.8 + 0.1 * nz - 0.06 * nx;
 
-    for (let j = 0; j < H; j++)
+    for (let j = 0; j < H; j++) {
+      const dirs = hexDirs(j);
       for (let i = 0; i < W; i++) {
         const k = j * W + i;
         const y = top(i, j);
-        // Voxel-AO på toppflaten
-        const occ = (di: number, dj: number) => (top(i + di, j + dj) > y + 0.01 ? 1 : 0);
-        const ao = (s1: number, s2: number, c: number) => (s1 && s2 ? 0.62 : 1 - (s1 + s2 + c) * 0.11);
-        const nN = occ(0, -1), nS = occ(0, 1), nW = occ(-1, 0), nE = occ(1, 0);
-        const aNW = ao(nN, nW, occ(-1, -1)), aNE = ao(nN, nE, occ(1, -1));
-        const aSE = ao(nS, nE, occ(1, 1)), aSW = ao(nS, nW, occ(-1, 1));
-        quad([[i, y, j], [i, y, j + 1], [i + 1, y, j + 1], [i + 1, y, j]], [0, 1, 0], k, [aNW, aSW, aSE, aNE]);
-        // Sider
-        const sides: [number, number, number[][], number[]][] = [
-          [0, -1, [[i + 1, 0, j], [i, 0, j]], [0, 0, -1]],
-          [0, 1, [[i, 0, j + 1], [i + 1, 0, j + 1]], [0, 0, 1]],
-          [-1, 0, [[i, 0, j], [i, 0, j + 1]], [-1, 0, 0]],
-          [1, 0, [[i + 1, 0, j + 1], [i + 1, 0, j]], [1, 0, 0]],
-        ];
-        for (const [di, dj, e, n] of sides) {
-          const ny = top(i + di, j + dj);
-          if (ny >= y - 0.001) continue;
-          const sideLight = n[0] !== 0 ? 0.82 : n[2] > 0 ? 0.9 : 0.7;
-          const bottomShade = sideLight * 0.62;
-          quad([[e[0][0], y, e[0][2]], [e[0][0], ny, e[0][2]], [e[1][0], ny, e[1][2]], [e[1][0], y, e[1][2]]], n, k,
-            [sideLight, bottomShade, bottomShade, sideLight]);
+        const [cx, cz] = hexCenter(i, j);
+        const nTop = dirs.map(([di, dj]) => top(i + di, j + dj));
+        // Brikke med avfaset kant: flat topp (innerste sekskant) og en skrå kant ned mot ytterkanten.
+        // Mellom to like høye ruter blir det et lite spor, som mellom utskårne brikker på et brett.
+        const occ = (d: number) => (nTop[d] > y + 0.01 ? 1 : 0);
+        const c0 = vert(cx, y, cz, UP, k, 1.03);
+        const inner: number[] = [];
+        for (let c = 0; c < 6; c++) {
+          const sh = 0.97 - (occ((c + 5) % 6) + occ(c)) * 0.07;
+          inner.push(vert(cx + HEX_CORNERS[c][0] * BEVEL_IN, y, cz + HEX_CORNERS[c][1] * BEVEL_IN, UP, k, sh));
+        }
+        for (let c = 0; c < 6; c++) idx.push(c0, inner[(c + 1) % 6], inner[c]);
+        const yr = y - BEVEL_H; // ytterkanten
+        for (let d = 0; d < 6; d++) {
+          const a = HEX_CORNERS[d], b = HEX_CORNERS[(d + 1) % 6];
+          const mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2, ml = Math.hypot(mx, mz);
+          const ux = mx / ml, uz = mz / ml;
+          // Skråkanten
+          const run = 1 - BEVEL_IN;
+          const bl = Math.hypot(BEVEL_H, run);
+          const bn = [(ux * BEVEL_H) / bl, run / bl, (uz * BEVEL_H) / bl];
+          const so = occ(d) ? 0.72 : 0.9;
+          const b0 = vert(cx + a[0] * BEVEL_IN, y, cz + a[1] * BEVEL_IN, bn, k, 0.98);
+          const b1 = vert(cx + a[0], yr, cz + a[1], bn, k, so);
+          const b2 = vert(cx + b[0], yr, cz + b[1], bn, k, so);
+          const b3 = vert(cx + b[0] * BEVEL_IN, y, cz + b[1] * BEVEL_IN, bn, k, 0.98);
+          idx.push(b0, b2, b1, b0, b3, b2);
+          // Side ned mot lavere nabo (fra vår ytterkant til naboens ytterkant)
+          const ny = nTop[d] - BEVEL_H;
+          if (ny >= yr - 0.001) continue;
+          const n = [ux, 0, uz];
+          const sl = sideLightFor(ux, uz);
+          const bs = sl * 0.6;
+          const v0 = vert(cx + a[0], yr, cz + a[1], n, k, sl);
+          const v1 = vert(cx + a[0], ny, cz + a[1], n, k, bs);
+          const v2 = vert(cx + b[0], ny, cz + b[1], n, k, bs);
+          const v3 = vert(cx + b[0], yr, cz + b[1], n, k, sl);
+          idx.push(v0, v2, v1, v0, v3, v2);
         }
       }
+    }
 
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -128,13 +262,36 @@ export class TerrainMesh {
     this.mesh.receiveShadow = true;
     this.mesh.castShadow = true;
 
-    const wg = new THREE.PlaneGeometry(W + 400, H + 400, 1, 1);
+    const wg = new THREE.PlaneGeometry(WORLD_W + 400, WORLD_H + 400, 1, 1);
     wg.rotateX(-Math.PI / 2);
-    wg.translate(W / 2, SEA_Y, H / 2);
-    const wm = new THREE.MeshPhongMaterial({ color: 0x2f79a8, transparent: true, opacity: 0.8, shininess: 90, specular: 0x88aacc, depthWrite: false });
+    wg.translate(WORLD_W / 2, SEA_Y, WORLD_H / 2);
+    const wm = new THREE.MeshPhongMaterial({ color: 0x2f79a8, transparent: true, opacity: 0.6, shininess: 90, specular: 0x88aacc, depthWrite: false });
+    // Bølger: to sinusbølger på tvers gir glimt av bølgetopper som driver sakte
+    wm.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = this.waterTime;
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(position, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nuniform float uTime;')
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          float w1 = sin(vWPos.x * 1.7 + vWPos.z * 0.6 + uTime * 0.9);
+          float w2 = sin(-vWPos.x * 0.8 + vWPos.z * 1.9 - uTime * 0.7);
+          float w3 = sin(vWPos.x * 0.35 - vWPos.z * 0.45 + uTime * 0.25);
+          float crest = smoothstep(1.5, 1.95, w1 + w2 + 0.3 * w3);
+          diffuseColor.rgb = diffuseColor.rgb * (0.96 + 0.04 * w3) + crest * 0.12;`);
+    };
     this.water = new THREE.Mesh(wg, wm);
     this.water.receiveShadow = true;
     this.water.renderOrder = 1;
+
+    this.riverMat = new THREE.MeshLambertMaterial({ color: C_RIVER_SUMMER.clone(), polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    this.rivers = new THREE.Mesh(buildRiverGeometry(t), this.riverMat);
+    this.rivers.receiveShadow = true;
+    this.foam = new THREE.Mesh(buildFoamGeometry(t), new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    this.foam.renderOrder = 2;
   }
 
   /** Snøgrense (nivå) for en årstid (0 = sommer, 1 = vinter) og breddegrad */
@@ -150,13 +307,15 @@ export class TerrainMesh {
     this.paint(0, this.tileSummer, this.snowSummer);
     this.paint(1, this.tileWinter, this.snowWinter);
     const wm = this.water.material as THREE.MeshPhongMaterial;
-    wm.opacity = this.overlay === 'offshore' ? 0.25 : 0.8;
+    wm.opacity = this.overlay === 'offshore' ? 0.25 : 0.6;
     this.applyBlend(this.blend);
   }
 
   /** Bland sommer- og vinterfargene (0 = sommer, 1 = vinter) inn i vertex-fargene. */
   applyBlend(b: number) {
     this.blend = b;
+    // Elvene islegges litt om vinteren
+    this.riverMat.color.copy(C_RIVER_SUMMER).lerp(C_RIVER_WINTER, b * 0.7);
     const nv = this.vTile.length;
     const col = this.colors, su = this.tileSummer, wi = this.tileWinter;
     for (let v = 0; v < nv; v++) {
@@ -190,14 +349,15 @@ export class TerrainMesh {
       } else {
         const north = clamp((la - 66) / 3, 0, 1);
         const low = mix(C.grass, C.grassN, north);
-        if (L <= 1 && t.dSea[k] <= 1 && jit > 0.55) c = mix(low, C.beach, 0.3);
+        if (L <= 1 && t.dSea[k] <= 1) c = mix(low, C.beach, 0.25 + jit * 0.35); // sandstrand langs kysten
         else if (L <= 3) c = mix(low, C.forest, clamp((L - 1) / 2, 0, 1) * 0.6);
         else if (L <= 6) c = mix(C.forest, C.heath, clamp((L - 4) / 3, 0, 1));
         else if (L <= 9) c = mix(C.heath, C.rock, clamp((L - 6) / 3, 0, 1));
         else c = C.rock;
-        if (t.river[k]) c = C.river;
+        const tint = this.tints.get(k);
+        if (tint) c = mix(c, tint, 0.7);
         const sl = this.snowLevel(winter, la, lo);
-        if (L + (jit - 0.5) * 1.4 >= sl) { c = mix(c, C.snow, t.river[k] ? 0.5 : 0.92); snow = true; }
+        if (L + (jit - 0.5) * 1.4 >= sl) { c = mix(c, C.snow, 0.92); snow = true; }
         if (ty === T_FOREIGN) {
           // Utlandet: ren, dempet blågrå. Bare lysheten varierer svakt med høyde/snø, ingen andre fargetoner.
           c = mix(C.foreignDark, C.foreignLight, clamp(L / 10, 0, 1) * 0.6 + (snow ? 0.25 : 0));
@@ -208,12 +368,30 @@ export class TerrainMesh {
           c = ty === T_LAND ? (q > 0 ? mix(grey, heat(q), 0.82) : mix(grey, [0.25, 0.22, 0.22], 0.35)) : mix(grey, [0.3, 0.3, 0.32], 0.4);
         }
       }
+      if (this.offBoard?.has(k)) {
+        if (ty === T_SEA || ty === T_LAKE) c = mix(C.foreignLight, [0.55, 0.66, 0.72], 0.45);
+        else c = mix(C.foreignDark, C.foreignLight, 0.35 + clamp(L / 12, 0, 1) * 0.45);
+        snow = false;
+      }
       snowOut[k] = snow ? 1 : 0;
-      const v = 0.94 + jit * 0.1;
+      // Hver brikke får sin egen lille variasjon i lyshet, som håndmalte fliser
+      const v = 0.9 + jit * 0.17;
       out[k * 3] = c[0] * v;
       out[k * 3 + 1] = c[1] * v;
       out[k * 3 + 2] = c[2] * v;
     }
+  }
+
+  /** Marker ruter som ligger utenfor spillbrettet (null = hele kartet er i spill) */
+  setOffBoard(tiles: Set<number> | null) {
+    this.offBoard = tiles;
+    this.recolor();
+  }
+
+  /** Sett fargetone på enkeltruter (erstatter tidligere toner) */
+  setTints(tints: Map<number, string>) {
+    this.tints = new Map([...tints].map(([k, c]) => [k, hex(c)]));
+    this.recolor();
   }
 
   setOverlay(ov: Overlay, q: ((i: number, j: number) => number) | null) {

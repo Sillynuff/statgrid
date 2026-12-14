@@ -37,7 +37,8 @@ export class Modals {
       h('div', { class: 'tag' }, 'Bygg kraftnettet som lyste opp Norge – fra 1900 til 2050.'),
       h('div', { class: 'mbtns' },
         hasSave ? h('button', { class: 'btn primary', onclick: () => { sfx.click(); app.continueGame(); } }, '▶  Fortsett') : null,
-        h('button', { class: `btn ${hasSave ? '' : 'primary'}`, onclick: () => { sfx.click(); this.campaignMenu(progress); } }, '📜  Kampanje'),
+        h('button', { class: `btn ${!hasSave && !app.tutorialDone() ? 'primary' : ''}`, onclick: () => { sfx.click(); app.newTutorial(); } }, app.tutorialDone() ? '🎓  Opplæring ✓' : '🎓  Opplæring – start her'),
+        h('button', { class: `btn ${!hasSave && app.tutorialDone() ? 'primary' : ''}`, onclick: () => { sfx.click(); this.campaignMenu(progress); } }, '📜  Kampanje'),
         h('button', { class: 'btn', onclick: () => { sfx.click(); this.freeSetup(); } }, '🗺️  Fri modus'),
         h('button', { class: 'btn', onclick: () => { sfx.click(); this.help(); } }, '❓  Slik spiller du'),
       ),
@@ -164,9 +165,25 @@ export class Modals {
         h('button', { class: 'btn', onclick: () => this.help() }, '❓ Slik spiller du'),
         h('label', { class: 'btn', style: { display: 'flex', gap: '8px', alignItems: 'center', cursor: 'pointer' } }, (() => { const cb = h('input', { type: 'checkbox' }) as HTMLInputElement; cb.checked = app.autoPause; cb.addEventListener('change', () => app.setAutoPause(cb.checked)); return cb; })(), 'Pause og forklar ved viktige hendelser'),
         app.game.state.mode === 'campaign' ? h('button', { class: 'btn', onclick: () => { this.close(); app.loadChapterSnapshot(app.game.state.chapter); } }, '↺ Start kapittelet på nytt') : null,
-        h('button', { class: 'btn', onclick: () => { app.save(); app.toMenu(); } }, '🏠 Lagre og gå til hovedmenyen'),
+        app.game.state.mode === 'tutorial' ? h('button', { class: 'btn', onclick: () => { this.close(); app.newTutorial(); } }, '↺ Start opplæringen på nytt') : null,
+        h('button', { class: 'btn', onclick: () => { app.save(); app.toMenu(); } }, app.game.state.mode === 'tutorial' ? '🏠 Til hovedmenyen' : '🏠 Lagre og gå til hovedmenyen'),
       ),
     ), { dismiss: true });
+  }
+
+  /** Opplæringen er ferdig: videre til kampanjen eller tilbake til menyen */
+  tutorialComplete() {
+    const app = this.app;
+    app.setSpeed(0);
+    this.open(h('div', { class: 'modal', style: { width: 'min(520px, 92vw)' } },
+      h('div', { class: 'era' }, 'Opplæring fullført'),
+      h('h1', {}, '🎓 Du kan det grunnleggende!'),
+      h('p', { html: 'Du har bygd kraftverk, koblet byer sammen i ett nett og sørget for strøm gjennom vinteren. Det er kjernen i hele spillet.<br><br>I kampanjen venter hele Norge, 150 år med krafthistorie, industrikunder, nye spenningsnivåer, utenlandsforbindelser og uvær som slår ut linjer.' }),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: () => { sfx.click(); app.toMenu(); } }, 'Til menyen'),
+        h('button', { class: 'btn primary big', onclick: () => { sfx.click(); app.newCampaign(); } }, '📜 Start kampanjen'),
+      ),
+    ));
   }
 
   confirm(title: string, text: string, ok: string, onOk: () => void) {

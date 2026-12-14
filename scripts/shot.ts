@@ -27,15 +27,15 @@ if (scenario !== 'menu') {
     app.tutorial.skip();
     const oslo = g.nodeByRef('oslo');
     const sites: [number, number, number][] = [];
-    for (let j = oslo.j - 9; j <= oslo.j + 9; j++)
-      for (let i = oslo.i - 9; i <= oslo.i + 9; i++) {
+    for (let j = oslo.j - 5; j <= oslo.j + 5; j++)
+      for (let i = oslo.i - 5; i <= oslo.i + 5; i++) {
         const c = g.checkPlant('river', i, j);
         if (c.ok) sites.push([i, j, c.quality]);
       }
     sites.sort((a, b) => b[2] - a[2]);
     const p1 = g.placePlant('river', sites[0][0], sites[0][1]);
     g.buildLine({ node: p1.id }, { node: oslo.id }, 'v22');
-    const s2 = sites.find((s) => Math.hypot(s[0] - sites[0][0], s[1] - sites[0][1]) > 2)!;
+    const s2 = sites.find((s) => Math.hypot(s[0] - sites[0][0], s[1] - sites[0][1]) > 1)!;
     const p2 = g.placePlant('river', s2[0], s2[1]);
     g.buildLine({ node: p2.id }, { node: oslo.id }, 'v22');
     const dr = g.nodeByRef('drammen');
@@ -43,7 +43,8 @@ if (scenario !== 'menu') {
     for (let w = 0; w < 30; w++) g.tick();
     app.world.sync();
     app.world.setSeason(g.woy, true);
-    app.world.focusTile(oslo.i, oslo.j, 22, true);
+    const op = app.world.nodeTop(oslo);
+    app.world.focusTile(op.x, op.z, 22, true);
     app.select({ node: p1 });
     return { money: g.state.money, date: g.dateLabel(), oslo: [oslo.demand, oslo.served] };
   });

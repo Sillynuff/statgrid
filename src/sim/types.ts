@@ -91,7 +91,7 @@ export interface NewsItem {
 
 export interface GameState {
   version: number;
-  mode: 'campaign' | 'free';
+  mode: 'campaign' | 'free' | 'tutorial';
   chapter: number;
   week: number; // uker siden 1. januar 1900
   money: number;

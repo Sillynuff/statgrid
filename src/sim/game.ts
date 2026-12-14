@@ -1,6 +1,7 @@
 import { CITIES, INDUSTRIES, MARKETS, HISTORY, CityDef, IndustryDef, MarketDef } from '../data/geo';
 import { Terrain, T_SEA, T_LAND, T_FOREIGN, T_LAKE } from '../world/terrain';
-import { llToTileInt } from '../world/projection';
+import { UNIT_KM, llToWorld } from '../world/projection';
+import { llToHex, hexDist, hexCenter, worldToHex, hexesNear, inGrid } from '../world/hex';
 import { mulberry32, clamp } from '../world/noise';
 import {
   PLANTS, LINES, PlantType, Voltage, curve, step, STATION_COST, STATION_WEEKS, PER_CAPITA, TARIFF, CO2_PRICE, GAS_PRICE,
@@ -10,6 +11,7 @@ import {
 import { MinCostFlow } from './flow';
 import { GameState, GNode, GLine, emptyLedger, Ledger, NewsItem, ActiveEvent } from './types';
 import { CHAPTERS, Chapter, ObjectiveStatus } from './campaign';
+import { TUTORIAL_BOARD } from './tutorialMap';
 
 /** Uka da vinterlasten og lav vannføring for alvor slår inn. */
 export { WINTER_START_WEEK };
@@ -61,14 +63,15 @@ export class Game {
   }
 
   // ---------------------------------------------------------------- oppsett
-  static createState(mode: 'campaign' | 'free', terrain: Terrain, opts: { startYear?: number; unlimited?: boolean } = {}): GameState {
+  static createState(mode: 'campaign' | 'free' | 'tutorial', terrain: Terrain, opts: { startYear?: number; unlimited?: boolean } = {}): GameState {
     const ch = CHAPTERS[0];
-    const startYear = mode === 'campaign' ? ch.startYear : opts.startYear ?? 1950;
-    const startWoy = mode === 'campaign' ? ch.startWoy : 18;
+    const tut = mode === 'tutorial';
+    const startYear = mode === 'campaign' ? ch.startYear : tut ? TUTORIAL_BOARD.startYear : opts.startYear ?? 1950;
+    const startWoy = mode === 'campaign' ? ch.startWoy : tut ? TUTORIAL_BOARD.startWoy : 18;
     const st: GameState = {
       version: 1, mode, chapter: mode === 'campaign' ? 0 : -1,
       week: (startYear - 1900) * 52 + startWoy,
-      money: mode === 'campaign' ? ch.grant : opts.unlimited ? 1e9 : startYear >= 2000 ? 20000 : startYear >= 1950 ? 4000 : 150,
+      money: mode === 'campaign' ? ch.grant : tut ? TUTORIAL_BOARD.money : opts.unlimited ? 1e9 : startYear >= 2000 ? 20000 : startYear >= 1950 ? 4000 : 150,
       omdomme: 60, seed: 1234, rngState: 987654,
       nodes: [], lines: [], nextId: 1, flags: {},
       stats: { demandMWh: 0, servedMWh: 0, exportRev: 0, renewEMA: 1, genMWh: 0, blackoutWeeks: 0, startWeek: 0 },
@@ -77,28 +80,35 @@ export class Game {
       freeStartYear: mode === 'free' ? startYear : undefined, unlimited: !!opts.unlimited,
     };
     st.stats.startWeek = st.week;
+    // Hver rute har bare én ting: finn nærmeste ledige rute (på land, om ikke sjø er tillatt)
+    const taken = new Set<number>();
     const findLand = (lon: number, lat: number, allowSea = false): [number, number] => {
-      const [i, j] = llToTileInt(lon, lat);
-      if (allowSea) return [i, j];
-      for (let r = 0; r < 6; r++)
-        for (let dj = -r; dj <= r; dj++)
-          for (let di = -r; di <= r; di++) {
-            const k = (j + dj) * terrain.W + i + di;
-            if (terrain.type[k] === T_LAND) return [i + di, j + dj];
-          }
-      return [i, j];
+      const [x, z] = llToWorld(lon, lat);
+      let best: [number, number] | null = null, bd = Infinity;
+      hexesNear(x, z, 12, (i, j, d) => {
+        const k = j * terrain.W + i;
+        if (taken.has(k) || d >= bd) return;
+        if (!allowSea && terrain.type[k] !== T_LAND) return;
+        bd = d; best = [i, j];
+      });
+      const res = best ?? llToHex(lon, lat);
+      taken.add(res[1] * terrain.W + res[0]);
+      return res;
     };
     for (const c of CITIES) {
+      if (tut && !TUTORIAL_BOARD.cities.includes(c.id)) continue;
       const [i, j] = findLand(c.lon, c.lat);
       st.nodes.push({ id: st.nextId++, kind: 'city', ref: c.id, i, j, progress: 1, buildWeeks: 0 });
     }
+    // Opplæringsbrettet har bare byer: ingen industrikunder eller utenlandsforbindelser
+    if (tut) return st;
     for (const d of INDUSTRIES) {
       const sea = d.kind === 'platform';
       const [i, j] = findLand(d.lon, d.lat, sea);
       st.nodes.push({ id: st.nextId++, kind: 'industry', ref: d.id, i, j, progress: 1, buildWeeks: 0 });
     }
     for (const m of MARKETS) {
-      const [i, j] = llToTileInt(m.lon, m.lat);
+      const [i, j] = findLand(m.lon, m.lat, true);
       st.nodes.push({ id: st.nextId++, kind: 'market', ref: m.id, i, j, progress: 1, buildWeeks: 0 });
     }
     return st;
@@ -112,12 +122,7 @@ export class Game {
     for (const n of this.state.nodes) {
       this.nodeIndex.set(n.id, n);
       if (n.ref) this.refIndex.set(n.ref, n);
-      const r = n.kind === 'city' || n.kind === 'market' ? 1 : 0;
-      for (let dj = -r; dj <= r; dj++)
-        for (let di = -r; di <= r; di++) {
-          const ii = n.i + di, jj = n.j + dj;
-          if (ii >= 0 && jj >= 0 && ii < W && jj < this.terrain.H) this.occ[jj * W + ii] = n.id;
-        }
+      if (inGrid(n.i, n.j)) this.occ[n.j * W + n.i] = n.id;
     }
     this.compCache = null;
   }
@@ -166,7 +171,21 @@ export class Game {
     return 'Transformatorstasjon';
   }
 
+  /** Opplæringen foregår på et lite brett; utenfor det kan man ikke bygge */
+  inBoard(i: number, j: number): boolean {
+    if (this.state.mode !== 'tutorial') return true;
+    const [bx, bz] = llToWorld(TUTORIAL_BOARD.lon, TUTORIAL_BOARD.lat);
+    const [x, z] = hexCenter(i, j);
+    return Math.hypot(x - bx, z - bz) <= TUTORIAL_BOARD.radius;
+  }
+
+  /** Byggetid i uker (raskere i opplæringen) */
+  private weeks(w: number) {
+    return this.state.mode === 'tutorial' ? Math.max(2, Math.ceil(w * TUTORIAL_BOARD.buildSpeed)) : w;
+  }
+
   isActive(n: GNode): boolean {
+    if (this.state.mode === 'tutorial') return n.kind !== 'market' && n.kind !== 'industry';
     if (n.kind === 'city') {
       if (this.state.mode === 'free') return true;
       return this.cityDef(n).chapter <= this.state.chapter;
@@ -213,12 +232,13 @@ export class Game {
   lineCap(v: Voltage) { return step(LINES[v].cap, this.year); }
   costMult() { return this.state.unlimited ? 1 : clamp(1 + (55 - this.state.omdomme) / 250, 0.9, 1.2); }
 
-  nodeAtTile(i: number, j: number, radius = 1.6): GNode | undefined {
+  /** Noden på ruta (i, j). radius (verdensenheter) gir litt slingringsmonn; nabo-ruter ligger 2 enheter unna. */
+  nodeAtTile(i: number, j: number, radius = 0.5): GNode | undefined {
     let best: GNode | undefined, bd = Infinity;
     for (const n of this.state.nodes) {
       if (!this.isVisible(n)) continue;
-      const r = n.kind === 'city' || n.kind === 'market' ? radius + 0.8 : radius;
-      const d = Math.hypot(n.i - i, n.j - j);
+      const r = radius;
+      const d = hexDist(n.i, n.j, i, j);
       if (d <= r && d < bd) { bd = d; best = n; }
     }
     return best;
@@ -233,7 +253,7 @@ export class Game {
     let best: GLine | undefined, bd = maxDist;
     for (const l of this.state.lines) {
       const a = this.node(l.a)!, b = this.node(l.b)!;
-      const ax = a.i + 0.5, az = a.j + 0.5, bx = b.i + 0.5, bz = b.j + 0.5;
+      const [ax, az] = hexCenter(a.i, a.j), [bx, bz] = hexCenter(b.i, b.j);
       const dx = bx - ax, dz = bz - az;
       const t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
       const d = Math.hypot(ax + dx * t - x, az + dz * t - z);
@@ -279,16 +299,16 @@ export class Game {
     const cap = this.plantCap(t);
     const q = this.siteQuality(t, i, j);
     const cost = Math.round(cap * step(spec.costPerMW, this.year) * this.costMult());
-    const res: PlacementCheck = { ok: false, quality: q, cost, cap, expected: cap * this.expectedFactor(t, q), weeks: spec.buildWeeks };
+    const res: PlacementCheck = { ok: false, quality: q, cost, cap, expected: cap * this.expectedFactor(t, q), weeks: this.weeks(spec.buildWeeks) };
     if (!this.isUnlockedPlant(t)) return { ...res, reason: `Tilgjengelig fra ${spec.unlock}` };
     const T = this.terrain;
     if (i < 1 || j < 1 || i >= T.W - 1 || j >= T.H - 1) return { ...res, reason: 'Utenfor kartet' };
+    if (!this.inBoard(i, j)) return { ...res, reason: 'Utenfor brettet' };
     const ty = T.type[j * T.W + i];
     if (t !== 'offshore' && ty === T_FOREIGN) return { ...res, reason: 'Du kan bare bygge i Norge' };
     if (t !== 'offshore' && ty !== T_LAND) return { ...res, reason: 'Må bygges på land' };
     if (t === 'offshore' && ty !== T_SEA) return { ...res, reason: 'Havvind må bygges til havs' };
-    for (let dj = -1; dj <= 1; dj++)
-      for (let di = -1; di <= 1; di++) if (this.occ[(j + dj) * T.W + i + di] >= 0) return { ...res, reason: 'For nær noe annet' };
+    if (this.occ[j * T.W + i] >= 0) return { ...res, reason: 'Ruta er opptatt' };
     if (q < spec.minQuality) {
       const why: Record<string, string> = {
         river: 'Elvekraft må bygges på en elv', hydro: 'For lite fall og vann her', wind: 'For lite vind her', offshore: 'Ikke egnet havområde (for nær land eller for langt ute)',
@@ -306,7 +326,7 @@ export class Game {
     const spec = PLANTS[t];
     const n: GNode = {
       id: this.state.nextId++, kind: 'plant', ptype: t, i, j, cap: c.cap, quality: c.quality, cost: c.cost,
-      progress: 0, buildWeeks: spec.buildWeeks,
+      progress: 0, buildWeeks: c.weeks,
     };
     if (t === 'reservoir') { n.storageMax = c.cap * HOURS_PER_WEEK * 24; n.storage = n.storageMax * 0.55; }
     this.spend(c.cost);
@@ -320,6 +340,7 @@ export class Game {
   private stationCheck(i: number, j: number): string | null {
     const T = this.terrain;
     if (i < 1 || j < 1 || i >= T.W - 1 || j >= T.H - 1) return 'Utenfor kartet';
+    if (!this.inBoard(i, j)) return 'Utenfor brettet';
     const ty = T.type[j * T.W + i];
     if (ty === T_FOREIGN) return 'Du kan bare bygge stasjoner i Norge';
     if (ty !== T_LAND) return 'Stasjoner må stå på land';
@@ -333,8 +354,8 @@ export class Game {
     const b = 'node' in to ? this.node(to.node) : undefined;
     const aTile: [number, number] = a ? [a.i, a.j] : (from as { tile: [number, number] }).tile;
     const bTile: [number, number] = b ? [b.i, b.j] : (to as { tile: [number, number] }).tile;
-    const tiles = Math.hypot(bTile[0] - aTile[0], bTile[1] - aTile[1]);
-    const km = tiles * 7;
+    const tiles = hexDist(aTile[0], aTile[1], bTile[0], bTile[1]);
+    const km = tiles * UNIT_KM;
     const cap = this.lineCap(v);
     const newStations = (a ? 0 : 1) + (b ? 0 : 1);
     const plan: LinePlan = { ok: false, cost: 0, tiles, km, seaTiles: 0, weeks: 0, cap, a, b, aTile, bTile, newStations };
@@ -343,10 +364,10 @@ export class Game {
     const T = this.terrain;
     let sea = 0, foreign = 0, levelSum = 0, landN = 0, lake = 0;
     const steps = Math.max(1, Math.ceil(tiles * 4));
+    const [ax, az] = hexCenter(aTile[0], aTile[1]), [bx, bz] = hexCenter(bTile[0], bTile[1]);
     for (let s = 0; s <= steps; s++) {
-      const x = aTile[0] + 0.5 + ((bTile[0] - aTile[0]) * s) / steps;
-      const z = aTile[1] + 0.5 + ((bTile[1] - aTile[1]) * s) / steps;
-      const k = Math.floor(z) * T.W + Math.floor(x);
+      const [hi, hj] = worldToHex(ax + ((bx - ax) * s) / steps, az + ((bz - az) * s) / steps);
+      const k = clamp(hj, 0, T.H - 1) * T.W + clamp(hi, 0, T.W - 1);
       const ty = T.type[k];
       if (ty === T_SEA) sea++;
       else if (ty === T_FOREIGN) foreign++;
@@ -360,7 +381,7 @@ export class Game {
     let cost = spec.fixed + step(spec.perTile, this.year) * (v === 'hvdc' ? tiles : (tiles - seaTiles) * terrainMult + seaTiles * 4);
     cost += newStations * step(STATION_COST, this.year);
     plan.cost = Math.max(1, Math.round(cost * this.costMult()));
-    plan.weeks = Math.ceil(spec.buildBase + spec.buildPerTile * tiles);
+    plan.weeks = this.weeks(Math.ceil(spec.buildBase + spec.buildPerTile * tiles));
 
     const fail = (reason: string) => ({ ...plan, reason });
     if (!this.isUnlockedLine(v)) return fail(`${spec.short} er tilgjengelig fra ${spec.unlock}`);
@@ -368,7 +389,7 @@ export class Game {
     if (tiles < 0.9) return fail('For kort');
     if (!a) { const r = this.stationCheck(aTile[0], aTile[1]); if (r) return fail(r); }
     if (!b) { const r = this.stationCheck(bTile[0], bTile[1]); if (r) return fail(r); }
-    if (tiles > spec.maxTiles) return fail(`For lang for ${spec.short} (maks ${Math.round(spec.maxTiles * 7)} km)`);
+    if (tiles > spec.maxTiles) return fail(`For lang for ${spec.short} (maks ${Math.round(spec.maxTiles * UNIT_KM)} km)`);
     const market = a?.kind === 'market' ? a : b?.kind === 'market' ? b : undefined;
     if (market && !this.isActive(market)) return fail(`Forbindelsen åpner i ${this.marketDef(market).year}`);
     if (foreignTiles > 0.3 && !market) return fail('Linja kan ikke gå gjennom nabolandet');
@@ -541,7 +562,7 @@ export class Game {
     if (!this.isActive(n)) return 0;
     if (n.kind === 'city') {
       const d = this.cityDef(n);
-      const base = popAt(d.pop, this.yearFrac) * curve(PER_CAPITA, this.yearFrac);
+      const base = popAt(d.pop, this.yearFrac) * curve(PER_CAPITA, this.yearFrac) * (this.state.mode === 'tutorial' ? TUTORIAL_BOARD.demandMult : 1);
       const cold = this.eventMult('cold');
       return base * (peak ? 1.25 : seasonDemand(woy) * cold * (0.97 + 0.06 * this.rng()));
     }
@@ -849,7 +870,7 @@ export class Game {
     st.lastYearLedger = st.yearLedger;
     st.yearLedger = emptyLedger();
     const y = this.year;
-    for (const h of HISTORY) if (h.year === y) this.news('📜', `${y}: ${h.title}`, h.text, 'history');
+    if (this.state.mode !== 'tutorial') for (const h of HISTORY) if (h.year === y) this.news('📜', `${y}: ${h.title}`, h.text, 'history');
     for (const d of INDUSTRIES) {
       const n = this.nodeByRef(d.id)!;
       if (Math.floor(d.year) === y && this.isActive(n)) {
@@ -933,20 +954,18 @@ export class Game {
    */
   suggestSites(t: PlantType, near: GNode, maxDist: number, count = 3): { i: number; j: number; quality: number }[] {
     const cands: { i: number; j: number; quality: number; score: number }[] = [];
-    const r = Math.floor(maxDist);
-    for (let j = near.j - r; j <= near.j + r; j++)
-      for (let i = near.i - r; i <= near.i + r; i++) {
-        const d = Math.hypot(i - near.i, j - near.j);
-        if (d > maxDist || d < 2) continue;
-        const c = this.checkPlant(t, i, j);
-        if (!c.ok && c.reason !== 'Ikke nok penger') continue;
-        // Kvalitet teller mest, men kortere linje er en fordel (billigere og mindre tap)
-        cands.push({ i, j, quality: c.quality, score: c.quality - d * 0.012 });
-      }
+    const [nx, nz] = hexCenter(near.i, near.j);
+    hexesNear(nx, nz, maxDist, (i, j, d) => {
+      if (d < 1) return;
+      const c = this.checkPlant(t, i, j);
+      if (!c.ok && c.reason !== 'Ikke nok penger') return;
+      // Kvalitet teller mest, men kortere linje er en fordel (billigere og mindre tap)
+      cands.push({ i, j, quality: c.quality, score: c.quality - d * 0.012 });
+    });
     cands.sort((a, b) => b.score - a.score);
     const out: { i: number; j: number; quality: number }[] = [];
     for (const c of cands) {
-      if (out.some((o) => Math.hypot(o.i - c.i, o.j - c.j) < 3)) continue;
+      if (out.some((o) => hexDist(o.i, o.j, c.i, c.j) < 3)) continue;
       out.push({ i: c.i, j: c.j, quality: c.quality });
       if (out.length >= count) break;
     }
@@ -1022,7 +1041,8 @@ export class Game {
     for (const l of this.state.lines) {
       if (l.progress < 1 || l.outage > 0 || comps.get(l.a) !== c || Math.abs(l.flow ?? 0) < l.cap * 0.97) continue;
       const a = this.node(l.a)!, b = this.node(l.b)!;
-      const d = Math.hypot((a.i + b.i) / 2 - n.i, (a.j + b.j) / 2 - n.j);
+      const [ax, az] = hexCenter(a.i, a.j), [bx, bz] = hexCenter(b.i, b.j), [cx, cz] = hexCenter(n.i, n.j);
+      const d = Math.hypot((ax + bx) / 2 - cx, (az + bz) / 2 - cz);
       if (d < bd) { bd = d; best = l; }
     }
     if (best) return { cause: 'grid', line: best, text: `Det finnes nok kraft, men den kommer ikke fram: linja ${this.lineName(best)} er full (${mw(best.cap)} MW). Det er en flaskehals.` };

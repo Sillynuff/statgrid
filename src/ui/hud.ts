@@ -306,7 +306,8 @@ export class HUD {
     } else {
       const T = g.totals;
       const st = g.state;
-      html = `<div class="era">Fri modus${st.unlimited ? ' · ubegrenset budsjett' : ''}</div><h3>Ditt kraftsystem</h3>
+      html = st.mode === 'tutorial' ? '<div class="era">Opplæring · Kongsberg og Skien</div><h3>Ditt kraftsystem</h3>'
+        : `<div class="era">Fri modus${st.unlimited ? ' · ubegrenset budsjett' : ''}</div><h3>Ditt kraftsystem</h3>
         <div class="obj"><div class="ot">Installert kapasitet</div><div class="op">${fmtMW(T.capacity)}</div></div>
         <div class="obj"><div class="ot">Byer med strøm</div><div class="op">${g.cityNodes().filter((n) => g.isPowered(n)).length}/${g.cityNodes().length}</div></div>
         <div class="obj"><div class="ot">Nettlinjer</div><div class="op">${fmt(st.lines.reduce((s, l) => s + l.tiles * 7, 0))} km</div></div>

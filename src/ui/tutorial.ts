@@ -1,6 +1,7 @@
 import type { App } from '../main';
 import { h } from './dom';
 import { sfx } from '../audio';
+import { hexCenter } from '../world/hex';
 
 interface Step {
   text: string | ((app: App) => string);
@@ -19,6 +20,7 @@ export class Tutorial {
 
   constructor(app: App) {
     this.app = app;
+    if (app.game.state.mode === 'tutorial') { this.steps = boardSteps(this); return; }
     const osloPowered = (a: App) => !!a.game.nodeByRef('oslo')?.everPowered;
     this.steps = [
       {
@@ -86,6 +88,15 @@ export class Tutorial {
     this.idx = -1;
   }
 
+  /** Siste steg i opplæringsbrettet er fullført */
+  private finish() {
+    this.skip();
+    if (this.app.game.state.mode === 'tutorial') {
+      this.app.markTutorialDone();
+      this.app.modals.tutorialComplete();
+    }
+  }
+
   private clear() {
     this.el?.remove();
     this.el = null;
@@ -125,7 +136,7 @@ export class Tutorial {
   }
 
   next() {
-    if (this.idx >= this.steps.length - 1) { this.skip(); return; }
+    if (this.idx >= this.steps.length - 1) { this.finish(); return; }
     this.go(this.idx + 1);
   }
 
@@ -135,4 +146,96 @@ export class Tutorial {
     if (s?.done && s.done(this.app)) { sfx.built(); this.next(); }
     else this.position();
   }
+}
+
+const nf = (x: number) => x.toFixed(1).replace('.', ',');
+const isWinter = (a: App) => a.game.woy >= 46 || a.game.woy < 10;
+const hasLine = (a: App, ref: string) => {
+  const n = a.game.nodeByRef(ref);
+  return !!n && a.game.state.lines.some((l) => l.a === n.id || l.b === n.id);
+};
+const reservoir = (a: App) => a.game.state.nodes.find((n) => n.ptype === 'reservoir');
+
+/**
+ * Opplæringsbrettet: et lite utsnitt rundt Kongsberg og Skien.
+ * Spilleren lærer kraftverk, linjer, tid, nett som binder byer sammen, og årstider/magasin.
+ */
+function boardSteps(tut: Tutorial): Step[] {
+  const app = tut.app;
+  return [
+    {
+      text: '<b>Velkommen til opplæringen!</b><br>Dette lille brettet er et utsnitt av Buskerud og Telemark i 1906. Her er to byer uten strøm: <b>Kongsberg</b> og <b>Skien</b>.<br><br>Dra med venstre musknapp for å flytte kartet, scroll for å zoome og dra med høyre musknapp for å rotere.',
+      button: 'Sett i gang!',
+    },
+    {
+      text: 'Alt starter med et kraftverk. Velg <b>Elvekraftverk</b> i verktøylinja (eller trykk <span class="kbd">1</span>).',
+      target: () => app.hud.toolButton('plant:river'),
+      done: (a) => a.tools.mode.kind === 'plant' && a.tools.mode.t === 'river',
+    },
+    {
+      text: 'Kartet viser nå hvor elvene har mest fall. Grønne og turkise ruter gir mest kraft.<br><br>De <b>lysende ringene</b> er gode steder nær Kongsberg. Klikk på en av dem for å bygge.',
+      onEnter: (a) => { const n = a.game.nodeByRef('kongsberg'); if (n) a.world.focusTile(...hexCenter(n.i, n.j), 30); },
+      done: (a) => a.game.state.nodes.some((n) => n.ptype === 'river'),
+    },
+    {
+      text: 'Strømmen må fraktes fram. Velg <b>22 kV-linje</b> (<span class="kbd">Z</span>), klikk på kraftverket og deretter på <b>Kongsberg</b>.',
+      target: () => app.hud.toolButton('line:v22'),
+      done: (a) => hasLine(a, 'kongsberg'),
+    },
+    {
+      text: 'Det tar tid å bygge. Start klokka med <b>▶</b> (eller <span class="kbd">mellomrom</span>). Du kan alltid pause for å planlegge i ro og mak.',
+      target: () => document.querySelector('.speed') as HTMLElement,
+      done: (a) => a.speed > 0 || !!a.game.nodeByRef('kongsberg')?.everPowered,
+    },
+    {
+      text: 'Kraftverket og linja bygges nå. Fremdriften vises på kartet. Vent til de er ferdige.',
+      done: (a) => !!a.game.nodeByRef('kongsberg')?.everPowered,
+    },
+    {
+      text: '💡 <b>Lyset er tent i Kongsberg!</b><br><br>Klikk på <b>Kongsberg</b> for å se hvor mye strøm byen bruker og hvor mye den får.',
+      onEnter: () => sfx.objective(),
+      done: (a) => a.selection?.node?.ref === 'kongsberg',
+    },
+    {
+      text: (a) => {
+        const g = a.game, sk = g.nodeByRef('skien'), ko = g.nodeByRef('kongsberg');
+        const need = sk ? g.consumerDemand(sk, g.woy) : 2;
+        const spare = g.state.nodes.filter((n) => n.ptype === 'river').reduce((s, n) => s + g.plantAvail(n, g.woy), 0) - (ko?.demand ?? 0);
+        return `Panelet viser forbruket. Strømmen må hele tiden dekke det.<br><br>Nå er det <b>Skien</b> sin tur. Skien bruker rundt <b>${nf(need)} MW</b>, mye mer enn Kongsberg, `
+          + `og kraftverket ditt har bare rundt <b>${nf(Math.max(0, spare))} MW</b> til overs.<br><br>`
+          + 'Bygg først <b>et elvekraftverk til</b> (<span class="kbd">1</span>). Ringene viser gode steder nær Skien.';
+      },
+      target: () => app.hud.toolButton('plant:river'),
+      done: (a) => a.game.state.nodes.filter((n) => n.ptype === 'river').length >= 2,
+    },
+    {
+      text: 'Koble så sammen: bygg en <b>22 kV-linje</b> fra det nye kraftverket til <b>Skien</b>, og en fra Skien til <b>Kongsberg</b>.<br><br>Da henger alt sammen i <b>ett nett</b>, og kraften flyter dit den trengs. Start klokka når linjene er planlagt.',
+      target: () => app.hud.toolButton('line:v22'),
+      done: (a) => !!a.game.nodeByRef('skien')?.everPowered,
+    },
+    {
+      text: (a) => {
+        const g = a.game;
+        const need = ['kongsberg', 'skien'].reduce((s, r) => { const n = g.nodeByRef(r); return s + (n ? g.consumerDemand(n, 4) : 0); }, 0);
+        const rivers = g.state.nodes.filter((n) => n.ptype === 'river');
+        const winter = rivers.reduce((s, n) => s + g.riverWinterMW(n.quality ?? 0.6), 0);
+        return '💡 <b>Begge byene har strøm!</b><br><br>Men vinteren kommer. Da fryser elvene, og elvekraftverkene dine gir bare rundt '
+          + `<b>${nf(winter)} MW</b>, mens byene trenger <b>${nf(need)} MW</b>.<br><br>`
+          + 'Et <b>magasinkraftverk</b> (<span class="kbd">2</span>) i fjellet samler vann fra snøsmeltingen om våren og bruker det om vinteren. Velg det, bygg ved en av de lysende ringene og koble det til nettet med en linje.';
+      },
+      onEnter: () => sfx.objective(),
+      target: () => app.hud.toolButton('plant:reservoir'),
+      done: (a) => { const r = reservoir(a); return !!r && a.game.linesOf(r.id).length > 0; },
+    },
+    {
+      text: 'Magasinet bygges. Skru opp farten (<b>▶▶</b>) og spol fram til vinteren.<br><br>Følg med på <b>magasinfylling</b> og <b>leveringssikkerhet</b> i toppen av skjermen.',
+      target: () => document.querySelector('.speed') as HTMLElement,
+      done: (a) => { const r = reservoir(a); return !!r && r.progress >= 1 && isWinter(a); },
+    },
+    {
+      text: '❄️ <b>Vinteren er her.</b> Elvene gir lite, men magasinet tapper av vannet det sparte i sommer, så byene holder lyset.<br><br>Slik henger det sammen: <b>elvekraft</b> er billig, men varierer med årstiden. <b>Magasiner</b> jevner ut. <b>Linjene</b> binder alt sammen i ett nett.',
+      button: 'Fullfør opplæringen',
+      onEnter: (a) => { a.setSpeed(0); sfx.objective(); },
+    },
+  ];
 }

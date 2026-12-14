@@ -4,18 +4,23 @@ import { World, MapMode } from './render/world';
 import { Game } from './sim/game';
 import type { GameState, GNode, GLine } from './sim/types';
 import { CHAPTERS } from './sim/campaign';
+import { TUTORIAL_BOARD } from './sim/tutorialMap';
+import { llToWorld } from './world/projection';
 import { HUD } from './ui/hud';
 import { Tools } from './ui/tools';
 import { Labels } from './ui/labels';
 import { Modals } from './ui/modals';
 import { Tutorial } from './ui/tutorial';
 import { sfx } from './audio';
+import { hexCenter, hexX, hexZ, midpoint } from './world/hex';
 import { PLANTS, LINES, PlantType, Voltage, riverFlow } from './sim/config';
 import type { EventCard } from './ui/hud';
 
-const SAVE_KEY = 'statgrid-save-v1';
+// v2: heksagonalt rutenett (lagringer fra firkantnettet har posisjoner som ikke passer lenger)
+const SAVE_KEY = 'statgrid-save-v2';
 const PROGRESS_KEY = 'statgrid-progress-v1';
-const SNAP_KEY = (i: number) => `statgrid-chapter-${i}-v1`;
+const SNAP_KEY = (i: number) => `statgrid-chapter-${i}-v2`;
+const TUTORIAL_KEY = 'statgrid-tutorial-done';
 const SPEEDS = [0, 1, 2.5, 7]; // uker per sekund
 
 function store(): Storage | null {
@@ -75,8 +80,12 @@ export class App {
     store()?.setItem(PROGRESS_KEY, JSON.stringify(p));
   }
 
+  tutorialDone() { return store()?.getItem(TUTORIAL_KEY) === '1'; }
+  markTutorialDone() { store()?.setItem(TUTORIAL_KEY, '1'); }
+
   save() {
-    if (!this.inGame) return;
+    // Opplæringen lagres ikke (den skal ikke overskrive et kampanjespill)
+    if (!this.inGame || this.game.state.mode === 'tutorial') return;
     try { store()?.setItem(SAVE_KEY, JSON.stringify(this.game.state)); } catch { /* full lagring */ }
   }
 
@@ -92,6 +101,9 @@ export class App {
     else this.tools.cancel(false);
     this.tutorial = new Tutorial(this);
     this.world.setGame(this.game);
+    const tut = state.mode === 'tutorial';
+    const [bx, bz] = llToWorld(TUTORIAL_BOARD.lon, TUTORIAL_BOARD.lat);
+    this.world.setBoard(tut ? { x: bx, z: bz, r: TUTORIAL_BOARD.radius } : null);
     this.world.setSeason(this.game.woy, true);
     this.bindGameEvents();
     this.selection = null;
@@ -116,6 +128,15 @@ export class App {
     this.modals.chapterIntro(0, () => this.tutorial.start());
   }
 
+  /** Opplæring på et lite brett rundt Kongsberg og Skien */
+  newTutorial() {
+    const st = Game.createState('tutorial', this.terrain);
+    this.start(st);
+    this.world.focusLL(TUTORIAL_BOARD.lon, TUTORIAL_BOARD.lat, 42);
+    this.world.setView(0.9, 0.2);
+    this.tutorial.start();
+  }
+
   newFree(year: number, unlimited: boolean) {
     const st = Game.createState('free', this.terrain, { startYear: year, unlimited });
     this.start(st);
@@ -128,7 +149,7 @@ export class App {
       const st = JSON.parse(store()!.getItem(SAVE_KEY)!) as GameState;
       this.start(st);
       const n = this.game.nodeByRef('oslo')!;
-      this.world.focusTile(n.i, n.j, 90);
+      this.world.focusTile(...hexCenter(n.i, n.j), 90);
       this.hud.toast('💾', 'Velkommen tilbake!', this.game.dateLabel(), 'good', 2500);
       if (st.ended) this.onChapterEnd();
     } catch (e) {
@@ -170,10 +191,10 @@ export class App {
     });
     g.on('powered', (n: GNode) => {
       sfx.powered();
-      this.world.burst(n.i + 0.5, 1.5, n.j + 0.5, '#ffe066', 30);
-      if (n.kind === 'city') this.floatText(n.i + 0.5, n.j + 0.5, '💡 Strøm!', '#ffe066');
+      this.world.burst(hexX(n.i, n.j), 1.5, hexZ(n.j), '#ffe066', 30);
+      if (n.kind === 'city') this.floatText(...hexCenter(n.i, n.j), '💡 Strøm!', '#ffe066');
     });
-    g.on('quest', ({ node, reward }) => { sfx.coin(); this.floatText(node.i + 0.5, node.j + 0.5, `+${reward} MNOK`, '#5ee06a'); });
+    g.on('quest', ({ node, reward }) => { sfx.coin(); this.floatText(...hexCenter(node.i, node.j), `+${reward} MNOK`, '#5ee06a'); });
     g.on('blackout', (n: GNode) => {
       if (n.kind === 'city' || n.kind === 'industry') {
         this.pendingBlackouts.push(n);
@@ -181,7 +202,7 @@ export class App {
         this.hud.flashStat('rel');
       }
     });
-    g.on('restored', (n: GNode) => this.floatText(n.i + 0.5, n.j + 0.5, '✓ Strømmen er tilbake', '#5ee06a'));
+    g.on('restored', (n: GNode) => this.floatText(...hexCenter(n.i, n.j), '✓ Strømmen er tilbake', '#5ee06a'));
     g.on('outage', (l: GLine) => {
       sfx.storm();
       const a = g.node(l.a)!, b = g.node(l.b)!;
@@ -194,7 +215,7 @@ export class App {
           ? 'Denne linja er <b>kritisk</b>: noen kunder har ingen annen vei for strømmen. Klikk på linja for hastereparasjon, og bygg en ekstra forbindelse (N-1) så det tåles neste gang.'
           : 'Nettet ditt har en alternativ vei, så kundene merker det trolig ikke. Det er N-1 i praksis! 💪',
         kind: l.critical ? 'bad' : 'good',
-        focus: () => { this.world.focusTile((a.i + b.i) / 2, (a.j + b.j) / 2, 40); this.select({ line: l }); },
+        focus: () => { this.world.focusTile(...midpoint(a, b), 40); this.select({ line: l }); },
       });
     });
     g.on('objective', (o) => {
@@ -211,14 +232,14 @@ export class App {
     g.on('chapterEnd', () => this.onChapterEnd());
     g.on('campaignDone', () => this.modals.campaignDone());
     g.on('industry', (n: GNode) => {
-      this.floatText(n.i + 0.5, n.j + 0.5, '📋 Ny kunde!', '#ffd23f');
+      this.floatText(...hexCenter(n.i, n.j), '📋 Ny kunde!', '#ffd23f');
       const d = g.indDef(n);
       this.card({
         key: `ind-${d.id}`, icon: '🏭', title: `Ny industrikunde: ${d.name}`, kind: 'quest',
         what: `${d.owner} vil etablere seg og trenger <b>${d.mw} MW</b> – først halvparten, så fullt behov etter et års tid.`,
         why: d.fact,
         todo: `Lever minst 90 % av behovet i én uke før <b>${d.deadline}</b> for å få <b>${d.reward} MNOK</b> i anleggsbidrag. Det er lettest under vårflommen. Byene får strøm først, og hver linje har en grense for hvor mye den kan frakte. Etterpå bruker industrien like mye strøm hele året, også om vinteren.`,
-        focus: () => { this.world.focusTile(n.i, n.j, 35); this.select({ node: n }); },
+        focus: () => { this.world.focusTile(...hexCenter(n.i, n.j), 35); this.select({ node: n }); },
       });
     });
     g.on('winterWarning', ({ deficit, early }: { deficit: number; early: boolean }) => {
@@ -277,8 +298,8 @@ export class App {
       what: 'Kundene får ikke all strømmen de trenger. Det koster omdømme og avbruddskostnader (KILE), og trekker ned leveringssikkerheten.',
       why: diag.text, todo, kind: 'bad',
       focus: () => {
-        if (diag.line) { const a = g.node(diag.line.a)!, b = g.node(diag.line.b)!; this.world.focusTile((a.i + b.i) / 2, (a.j + b.j) / 2, 35); this.select({ line: diag.line }); }
-        else { this.world.focusTile(n0.i, n0.j, 35); this.select({ node: n0 }); }
+        if (diag.line) { const a = g.node(diag.line.a)!, b = g.node(diag.line.b)!; this.world.focusTile(...midpoint(a, b), 35); this.select({ line: diag.line }); }
+        else { this.world.focusTile(...hexCenter(n0.i, n0.j), 35); this.select({ node: n0 }); }
       },
     });
   }

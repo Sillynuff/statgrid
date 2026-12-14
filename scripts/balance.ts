@@ -1,7 +1,8 @@
 // Balanseanalyse av ressurskartet: gyldige byggesteder per landsdel, og beste sted innen 6 og 12 ruter fra hver by og industri.
 // Kjør med: npx tsx scripts/balance.ts
 import { generateTerrain, T_LAND, T_SEA } from '../src/world/terrain';
-import { llToTileInt } from '../src/world/projection';
+import { llToWorld } from '../src/world/projection';
+import { hexesNear } from '../src/world/hex';
 import { CITIES, INDUSTRIES } from '../src/data/geo';
 const T = generateTerrain(); const W = T.W, N = W * T.H;
 const Q: Record<string, (k: number) => number> = {
@@ -31,10 +32,10 @@ for (const t of Object.keys(Q)) {
   console.log(row);
 }
 const types = ['river', 'reservoir', 'wind', 'solar', 'gas'];
-const near = (lo: number, la: number, r: number, t: string) => { const [ci, cj] = llToTileInt(lo, la); let best = 0, cnt = 0, bd = 0;
-  for (let j = cj - r; j <= cj + r; j++) for (let i = ci - r; i <= ci + r; i++) { const d = Math.hypot(i - ci, j - cj); if (d > r) continue; const q = Q[t]((j) * W + i); if (q >= MIN[t]) { cnt++; if (q > best) { best = q; bd = d; } } }
+const near = (lo: number, la: number, r: number, t: string) => { const [x, z] = llToWorld(lo, la); let best = 0, cnt = 0, bd = 0;
+  hexesNear(x, z, r, (i, j, d) => { const q = Q[t](j * W + i); if (q >= MIN[t]) { cnt++; if (q > best) { best = q; bd = d; } } });
   return `${best.toFixed(2)}@${bd.toFixed(0)} n${cnt}`; };
-console.log('\n== Mål: beste q@avstand og antall gyldige ruter innen 6 / 12 ruter ==');
+console.log('\n== Mål: beste q@avstand og antall gyldige ruter innen 42 / 84 km (avstand i enheter à 7 km) ==');
 const tgts = [...CITIES.map((c) => ({ n: c.name, lo: c.lon, la: c.lat, ch: c.chapter, mw: '' })), ...INDUSTRIES.map((d) => ({ n: d.name, lo: d.lon, la: d.lat, ch: d.chapter, mw: d.mw + 'MW' }))];
 for (const g of tgts) {
   console.log(`k${g.ch} ${(g.n + ' ' + g.mw).padEnd(26)} ` + types.map((t) => `${t.slice(0, 5)} ${near(g.lo, g.la, 6, t)} | ${near(g.lo, g.la, 12, t)}`).join('  ;  '));

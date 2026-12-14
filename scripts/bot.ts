@@ -4,6 +4,10 @@ import { generateTerrain } from '../src/world/terrain';
 import { Game } from '../src/sim/game';
 import { LINES, AC_VOLTAGES, Voltage, PlantType } from '../src/sim/config';
 import type { GNode } from '../src/sim/types';
+import { hexDist, hexCenter, hexesNear } from '../src/world/hex';
+const dist = (a: GNode, b: GNode) => hexDist(a.i, a.j, b.i, b.j);
+/** Ruter innenfor r verdensenheter (7 km) fra noden */
+function around(n: { i: number; j: number }, r: number, cb: (i: number, j: number) => void) { const [x, z] = hexCenter(n.i, n.j); hexesNear(x, z, r, cb); }
 
 const terrain = generateTerrain();
 const st = Game.createState('campaign', terrain);
@@ -20,7 +24,7 @@ function bestVoltage(tiles: number, need: number, sea: boolean): Voltage | null 
 }
 function gridNodes() { return g.state.nodes.filter((n) => g.linesOf(n.id).length > 0 && n.kind !== 'market'); }
 function connect(a: GNode, b: GNode, need: number) {
-  const tiles = Math.hypot(a.i - b.i, a.j - b.j);
+  const tiles = dist(a, b);
   let v = bestVoltage(tiles, need, false);
   if (!v) return null;
   let l = g.buildLine({ node: a.id }, { node: b.id }, v);
@@ -32,11 +36,10 @@ function buildPlantNear(n: GNode, r = 9): GNode | null {
   const types: PlantType[] = g.year >= 1915 ? ['reservoir', 'river'] : ['river'];
   for (const t of types) {
     let best: [number, number] | null = null, bq = 0;
-    for (let j = n.j - r; j <= n.j + r; j++)
-      for (let i = n.i - r; i <= n.i + r; i++) {
-        const c = g.checkPlant(t, i, j);
-        if (c.ok && c.quality > bq) { bq = c.quality; best = [i, j]; }
-      }
+    around(n, r, (i, j) => {
+      const c = g.checkPlant(t, i, j);
+      if (c.ok && c.quality > bq) { bq = c.quality; best = [i, j]; }
+    });
     if (best) {
       const p = g.placePlant(t, best[0], best[1]);
       if (p) { connect(p, n, g.plantCap(t)); return p; }
@@ -49,7 +52,7 @@ function scripted() {
   // utenlandsforbindelser, vind og havvind for å teste visuelt
   for (const m of g.state.nodes.filter((n) => n.kind === 'market' && g.isActive(n) && g.linesOf(n.id).length === 0)) {
     const def = g.marketDef(m);
-    const near = gridNodes().filter((x) => x.kind !== 'market').sort((a, b) => Math.hypot(a.i - m.i, a.j - m.j) - Math.hypot(b.i - m.i, b.j - m.j))[0];
+    const near = gridNodes().filter((x) => x.kind !== 'market').sort((a, b) => dist(a, m) - dist(b, m))[0];
     if (!near) continue;
     const v: Voltage = def.ac ? (g.isUnlockedLine('v420') ? 'v420' : 'v300') : 'hvdc';
     g.buildLine({ node: near.id }, { node: m.id }, v);
@@ -58,8 +61,8 @@ function scripted() {
     const c = g.nodeByRef(ref)!;
     let best: [number, number] | null = null, bq = 0;
     const t: PlantType = g.year >= 2025 ? 'offshore' : 'wind';
-    for (let j = c.j - 12; j <= c.j + 12; j++) for (let i = c.i - 12; i <= c.i + 12; i++) { const ck = g.checkPlant(t, i, j); if (ck.ok && ck.quality > bq) { bq = ck.quality; best = [i, j]; } }
-    if (best && g.rng01() < 0.4) { const p = g.placePlant(t, best[0], best[1]); if (p) { const tiles = Math.hypot(p.i - c.i, p.j - c.j); g.buildLine({ node: p.id }, { node: c.id }, t === 'offshore' ? 'hvdc' : (bestVoltage(tiles, 500, false) ?? 'v420')); } }
+    around(c, 12, (i, j) => { const ck = g.checkPlant(t, i, j); if (ck.ok && ck.quality > bq) { bq = ck.quality; best = [i, j]; } });
+    if (best && g.rng01() < 0.4) { const p = g.placePlant(t, best[0], best[1]); if (p) { const tiles = dist(p, c); g.buildLine({ node: p.id }, { node: c.id }, t === 'offshore' ? 'hvdc' : (bestVoltage(tiles, 500, false) ?? 'v420')); } }
   }
 }
 const t0 = performance.now();
@@ -72,7 +75,7 @@ while (g.state.mode === 'campaign' && ticks < 52 * 160) {
     const avail = g.state.nodes.filter((n) => n.kind === 'plant').reduce((s, n) => s + (n.ptype === 'river' ? (n.cap ?? 0) * (n.quality ?? 1) * 0.44 : (n.cap ?? 0) * 0.8), 0);
     const loose = g.state.nodes.find((n) => n.kind === 'plant' && g.linesOf(n.id).length === 0);
     if (loose) {
-      const tgt = [...connected, ...gridNodes()].filter((x) => x.id !== loose.id).sort((a, b) => Math.hypot(a.i - loose.i, a.j - loose.j) - Math.hypot(b.i - loose.i, b.j - loose.j))[0] ?? consumers.find((c) => c.ref === 'oslo')!;
+      const tgt = [...connected, ...gridNodes()].filter((x) => x.id !== loose.id).sort((a, b) => dist(a, loose) - dist(b, loose))[0] ?? consumers.find((c) => c.ref === 'oslo')!;
       connect(loose, tgt, loose.cap ?? 10);
     } else if (avail < peak * 1.2 + 2) {
       const order = [...consumers].sort((a, b) => ((b.demand ?? 0) - (b.served ?? 0)) - ((a.demand ?? 0) - (a.served ?? 0)));
@@ -80,7 +83,7 @@ while (g.state.mode === 'campaign' && ticks < 52 * 160) {
     } else {
       const todo = consumers.filter((c) => g.linesOf(c.id).length === 0).sort((a, b) => (b.demand ?? 0) - (a.demand ?? 0))[0];
       if (todo) {
-        const grid = gridNodes().filter((x) => x.id !== todo.id).sort((a, b) => Math.hypot(a.i - todo.i, a.j - todo.j) - Math.hypot(b.i - todo.i, b.j - todo.j));
+        const grid = gridNodes().filter((x) => x.id !== todo.id).sort((a, b) => dist(a, todo) - dist(b, todo));
         if (grid[0]) connect(todo, grid[0], (todo.demand ?? 10) * 2);
       }
     }

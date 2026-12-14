@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { App } from '../main';
 import type { GNode } from '../sim/types';
-import { surfaceY } from '../render/terrainMesh';
+import { surfaceY, surfaceAt } from '../render/terrainMesh';
+import { hexX, hexZ } from '../world/hex';
 import { CITIES } from '../data/geo';
 import { PLANTS } from '../sim/config';
 import { fmt, fmtMW } from './dom';
@@ -36,7 +37,7 @@ export class Labels {
     this.root.append(el);
     const t = this.app.terrain;
     const lift = n.kind === 'city' ? 1.1 : n.kind === 'market' ? 2.0 : n.kind === 'industry' ? 1.4 : 1.2;
-    return { el, nm, sub, bar, fill, key: '', pos: new THREE.Vector3(n.i + 0.5, surfaceY(t, n.i, n.j) + lift, n.j + 0.5) };
+    return { el, nm, sub, bar, fill, key: '', pos: new THREE.Vector3(hexX(n.i, n.j), surfaceY(t, n.i, n.j) + lift, hexZ(n.j)) };
   }
 
   floatText(x: number, z: number, text: string, color = '#ffd23f') {
@@ -46,7 +47,7 @@ export class Labels {
     el.style.color = color;
     this.root.append(el);
     const t = this.app.terrain;
-    this.floaties.push({ el, pos: new THREE.Vector3(x, surfaceY(t, Math.floor(x), Math.floor(z)) + 1.5, z), born: performance.now() });
+    this.floaties.push({ el, pos: new THREE.Vector3(x, surfaceAt(t, x, z) + 1.5, z), born: performance.now() });
   }
 
   update() {
