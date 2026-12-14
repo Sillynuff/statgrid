@@ -1,0 +1,9 @@
+{
+  // Typesjekk for alt som kjøres i Node: hjelpeskript, tester og byggeoppsett
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": ["scripts", "tests", "vite.config.ts", "vitest.config.ts"]
+}

@@ -6,6 +6,7 @@ import { hexCenter, worldToHex, hexDirs, HEX_CORNERS } from '../world/hex';
 import { clamp, lerp, mulberry32 } from '../world/noise';
 import { Decor, propMat, at, windTime } from './decor';
 import { Life } from './life';
+import { mark } from '../perf';
 import { houseBodyGeometry, roofGeometry, churchGeometry, pierGeometry, boatGeometry } from './town';
 import { TerrainMesh, surfaceY, surfaceAt, SEA_Y, Overlay } from './terrainMesh';
 import { plantModel, stationModel, stationInstance, marketModel, industryModel, craneModel, solidMat, pylonGeometry, PYLON, ModelInstance, Vox } from './models';
@@ -177,11 +178,14 @@ export class World {
     this.scene.add(this.selRing);
     this.scene.add(this.suggestGroup);
 
+    mark('terrengmesh');
     this.decor = new Decor(terrain, this.tmesh);
+    mark('pynt (trær, fjell)');
     this.scene.add(this.decor.group);
     this.life = new Life(terrain);
     this.life.blocked = (k) => this.decor.isOffBoard(k) || (this.game?.occ[k] ?? -1) >= 0;
     this.scene.add(this.life.group);
+    mark('dyr og folk');
     this.tmesh.recolor();
 
     window.addEventListener('resize', () => this.resize(container));

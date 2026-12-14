@@ -2,22 +2,33 @@
   "name": "statgrid",
   "private": true,
   "version": "1.0.0",
-  "description": "Statgrid – bygg ut kraftnettet i Norge. Et voxel-strategispill.",
+  "description": "Statgrid – bygg ut kraftnettet i Norge. Et strategispill på et heksagonalt brett.",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "size": "tsx scripts/check-size.ts",
+    "check": "npm run typecheck && npm run test && npm run build && npm run size",
+    "sim:test": "tsx scripts/sim-test.ts",
+    "sim:bot": "tsx scripts/bot.ts",
+    "sim:balance": "tsx scripts/balance.ts",
+    "map:ascii": "tsx scripts/ascii-map.ts",
+    "shot": "tsx scripts/shot.ts"
   },
   "dependencies": {
     "three": "0.170.0"
   },
   "devDependencies": {
+    "@types/node": "22.20.8",
     "@types/three": "0.170.0",
     "playwright-core": "1.49.1",
     "tsx": "4.19.2",
     "typescript": "5.7.2",
-    "vite": "6.0.7"
+    "vite": "6.0.7",
+    "vitest": "3.2.7"
   }
 }

@@ -1,16 +1,18 @@
 import './ui/style.css';
+import { mark, report } from './perf';
+mark('skript lastet');
 import { generateTerrain, Terrain } from './world/terrain';
 import { World, MapMode } from './render/world';
-import { Game } from './sim/game';
+import type { Game } from './sim/game';
 import type { GameState, GNode, GLine } from './sim/types';
 import { CHAPTERS } from './sim/campaign';
 import { TUTORIAL_BOARD } from './sim/tutorialMap';
 import { llToWorld } from './world/projection';
-import { HUD } from './ui/hud';
-import { Tools } from './ui/tools';
-import { Labels } from './ui/labels';
+import type { HUD } from './ui/hud';
+import type { Tools } from './ui/tools';
+import type { Labels } from './ui/labels';
 import { Modals } from './ui/modals';
-import { Tutorial } from './ui/tutorial';
+import type { Tutorial } from './ui/tutorial';
 import { sfx } from './audio';
 import { hexCenter, hexX, hexZ, midpoint } from './world/hex';
 import { PLANTS, LINES, PlantType, Voltage, riverFlow } from './sim/config';
@@ -22,6 +24,13 @@ const PROGRESS_KEY = 'statgrid-progress-v1';
 const SNAP_KEY = (i: number) => `statgrid-chapter-${i}-v2`;
 const TUTORIAL_KEY = 'statgrid-tutorial-done';
 const SPEEDS = [0, 1, 2.5, 7]; // uker per sekund
+
+type Session = typeof import('./session');
+let sessionLoad: Promise<Session> | null = null;
+/** Last simuleringen og spill-grensesnittet (én gang; senere kall får samme løfte) */
+export function loadSession(): Promise<Session> {
+  return (sessionLoad ??= import('./session'));
+}
 
 function store(): Storage | null {
   try { return window.localStorage; } catch { return null; }
@@ -56,7 +65,9 @@ export class App {
 
   constructor() {
     this.terrain = generateTerrain();
+    mark('terreng generert');
     this.world = new World(document.getElementById('viewport')!, this.terrain);
+    mark('3D-verden bygd');
     this.modals = new Modals(this);
     // tittelskjerm-kamera
     this.world.focusLL(9.5, 62.2, 150, true);
@@ -89,7 +100,14 @@ export class App {
     try { store()?.setItem(SAVE_KEY, JSON.stringify(this.game.state)); } catch { /* full lagring */ }
   }
 
-  private start(state: GameState) {
+  private async newState(mode: 'campaign' | 'free' | 'tutorial', opts?: { startYear?: number; unlimited?: boolean }) {
+    const S = await loadSession();
+    return S.Game.createState(mode, this.terrain, opts);
+  }
+
+  private async start(state: GameState) {
+    const S = await loadSession();
+    const { Game, HUD, Labels, Tools, Tutorial } = S;
     this.game = new Game(this.terrain, state);
     this.game.prime();
     // fjern gammelt HUD-innhold
@@ -118,9 +136,9 @@ export class App {
     this.autosaveWeek = this.game.state.week;
   }
 
-  newCampaign() {
-    const st = Game.createState('campaign', this.terrain);
-    this.start(st);
+  async newCampaign() {
+    const st = await this.newState('campaign');
+    await this.start(st);
     this.game.beginChapter();
     this.snapshotChapter(0);
     const ch = CHAPTERS[0];
@@ -129,25 +147,25 @@ export class App {
   }
 
   /** Opplæring på et lite brett rundt Kongsberg og Skien */
-  newTutorial() {
-    const st = Game.createState('tutorial', this.terrain);
-    this.start(st);
+  async newTutorial() {
+    const st = await this.newState('tutorial');
+    await this.start(st);
     this.world.focusLL(TUTORIAL_BOARD.lon, TUTORIAL_BOARD.lat, 42);
     this.world.setView(0.9, 0.2);
     this.tutorial.start();
   }
 
-  newFree(year: number, unlimited: boolean) {
-    const st = Game.createState('free', this.terrain, { startYear: year, unlimited });
-    this.start(st);
+  async newFree(year: number, unlimited: boolean) {
+    const st = await this.newState('free', { startYear: year, unlimited });
+    await this.start(st);
     this.game.news('🗺️', 'Fri modus', `Året er ${year}. Hele landet venter på strøm!`, 'info');
     this.world.focusLL(10.5, 60.5, 120);
   }
 
-  continueGame() {
+  async continueGame() {
     try {
       const st = JSON.parse(store()!.getItem(SAVE_KEY)!) as GameState;
-      this.start(st);
+      await this.start(st);
       const n = this.game.nodeByRef('oslo')!;
       this.world.focusTile(...hexCenter(n.i, n.j), 90);
       this.hud.toast('💾', 'Velkommen tilbake!', this.game.dateLabel(), 'good', 2500);
@@ -162,11 +180,11 @@ export class App {
     try { store()?.setItem(SNAP_KEY(i), JSON.stringify(this.game.state)); } catch { /* ignorer */ }
   }
 
-  loadChapterSnapshot(i: number) {
+  async loadChapterSnapshot(i: number) {
     const raw = store()?.getItem(SNAP_KEY(i));
-    if (!raw) { if (i === 0) this.newCampaign(); return; }
+    if (!raw) { if (i === 0) await this.newCampaign(); return; }
     const st = JSON.parse(raw) as GameState;
-    this.start(st);
+    await this.start(st);
     const ch = CHAPTERS[i];
     this.world.focusLL(ch.focus[0], ch.focus[1], ch.focus[2]);
     this.modals.chapterIntro(i, () => { if (i === 0) this.tutorial.start(); });
@@ -431,4 +449,9 @@ setTimeout(() => {
   loading.classList.add('fade');
   setTimeout(() => loading.remove(), 700);
   app.modals.mainMenu();
+  mark('meny vist');
+  // Hent spillmotoren i bakgrunnen mens spilleren ser på menyen
+  const idle = (window as any).requestIdleCallback ?? ((f: () => void) => setTimeout(f, 200));
+  idle(() => loadSession());
+  requestAnimationFrame(() => requestAnimationFrame(() => { mark('første bilde tegnet'); report(); }));
 }, 30);

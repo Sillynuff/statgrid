@@ -1,6 +1,6 @@
 # ⚡ Statgrid – bygg Norges kraftnett
 
-Et 3D voxel-strategispill om å bygge ut kraftsystemet i Norge, fra de første lyspærene i Kristiania i 1900 til et elektrifisert Norge i 2050.
+Et 3D-strategispill på et heksagonalt brett om å bygge ut kraftsystemet i Norge, fra de første lyspærene i Kristiania i 1900 til et elektrifisert Norge i 2050.
 
 ## Kom i gang
 
@@ -57,25 +57,70 @@ Du kan bygge mens spillet står på pause. Når du trekker en linje og klikker p
 
 ```
 src/
+  main.ts              Oppstart, App (tittelskjerm, lagring, spillhendelser, hovedløkke)
+  session.ts           Det som bare trengs i et spill (simulering + spill-UI). Lastes dynamisk.
+  perf.ts              Tidsmålinger for oppstarten (legg til ?perf i adressen)
+  audio.ts             Syntetiserte lydeffekter (WebAudio)
   data/geo.ts          Kystlinje, grenser, fjorder, byer, industri, utenlandsmarkeder, historikk
-  world/               Projeksjon, støy og terrenggenerator (høyder, elver, ressurskart)
-  sim/
+  world/               Uten three.js: projeksjon, heksagonmatematikk (hex.ts), støy, terrenggenerator
+  sim/                 Uten three.js: simuleringen, kan kjøres i Node
     config.ts          Teknologikatalog (kraftverk, spenningsnivåer, kurver for forbruk/tilsig)
     flow.ts            Min-cost-flow-løser (markedsklarering med nettbegrensninger)
     game.ts            Spilltilstand, bygging, ukessimulering, økonomi, hendelser, N-1
     campaign.ts        Kapitler og mål
-  render/              Three.js: voxel-terreng, modeller, linjer med master og energipulser
+    tutorialMap.ts     Opplæringsbrettet (Kongsberg og Skien)
+  render/              Three.js
+    world.ts           Scene, kamera, byer, linjer, noder, båter og koblingen til spillet
+    terrainMesh.ts     Heksagonbrikkene, elvebånd, vann og skum
+    decor.ts           Trær, fjell, steiner, busker og åkre (instanser, trærne svaier)
+    life.ts            Sauer, kyr, rein, folk og måker
+    town.ts            Hus, tak, kirker, brygger og båter
+    plants.ts          Kraftverk og stasjoner på sekskantsokler
+    models.ts          Vindturbiner, industri, utenlandsforbindelser, master
   ui/                  HUD, verktøy, etiketter, menyer og opplæring
-  audio.ts             Syntetiserte lydeffekter (WebAudio)
-scripts/               Testverktøy: ASCII-kart, headless bot gjennom hele kampanjen, skjermbilder (Edge)
+tests/                 Vitest: heksmatte, flytløser, spillregler, balanse og arkitekturregler
+scripts/               Hjelpeverktøy: ASCII-kart, bot gjennom hele kampanjen, balanse, skjermbilder (Edge)
 ```
 
-Testverktøy (krever at `npm run dev` kjører for skjermbildeskriptene):
+### Lasting
+
+Bygget deles i tre filer:
+
+| Fil | Innhold | Når |
+|---|---|---|
+| `three-*.js` | three.js (ca. 130 kB komprimert) | Ved oppstart. Endres sjelden, så den ligger i hurtigbufferen mellom oppdateringer. |
+| `index-*.js` | Terreng, 3D-verden, meny | Ved oppstart |
+| `session-*.js` | Simuleringen og spill-grensesnittet | I bakgrunnen mens menyen vises |
+
+`npm run size` sjekker at første lasting holder seg under 200 kB og spillmotoren under 45 kB (gzip).
+
+## Utvikling
 
 ```bash
-npx tsx scripts/ascii-map.ts 2     # kartet som ASCII
-npx tsx scripts/bot.ts unl         # bot spiller hele kampanjen (ytelse og kjørefeil)
-npx tsx scripts/play.ts <mappe>    # spiller med mus/tastatur i Edge og tar skjermbilder
+npm run dev           # utviklingsserver på http://localhost:5173
+npm test              # tester (vitest), under ett sekund
+npm run test:watch    # tester som kjøres på nytt ved endringer
+npm run typecheck     # typesjekk av src, tester og skript
+npm run check         # alt som CI kjører: typesjekk, tester, bygg og størrelsesbudsjett
+npm run sim:test      # seks år med Kristiania-nettet, skriver ut økonomi og forsyning
+npm run sim:bot       # bot spiller hele kampanjen til 2050 (ytelse og kjørefeil)
+npm run sim:balance   # kvalitet på byggeplasser per region
+npm run map:ascii     # kartet som ASCII
+npm run shot          # skjermbilder via Edge (krever at npm run dev kjører)
 ```
+
+**CI:** Hver push og pull request kjører `npm run check` (`.github/workflows/ci.yml`). Push til `main` kjører den samme sjekken før publisering til GitHub Pages, så ingenting publiseres hvis noe feiler.
+
+**Regler som testene passer på**
+
+- `sim/`, `world/` og `data/` importerer aldri three.js, `render/` eller `ui/`. Simuleringen må kunne kjøres i Node (bot, tester, balanseskript).
+- `main.ts` og menyen importerer ikke simuleringen direkte. Den hentes gjennom `loadSession()`, slik at tittelskjermen laster raskt.
+
+**Konvensjoner**
+
+- All tekst i spillet og kommentarer i koden er på norsk.
+- Endrer du noe som gjør gamle lagringer ugyldige (for eksempel kartet), øker du versjonen i `SAVE_KEY` og `SNAP_KEY` i `main.ts`.
+- Mye på kartet tegnes som instanser (én tegneoperasjon per type). Legg nye typer pynt eller figurer inn på samme måte i `decor.ts` eller `life.ts`.
+- `?perf` i adressen skriver ut hvor lang tid hvert oppstartssteg tar.
 
 Fremdrift lagres automatisk i nettleseren (localStorage).

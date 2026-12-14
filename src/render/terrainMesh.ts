@@ -179,18 +179,24 @@ export class TerrainMesh {
   constructor(t: Terrain) {
     this.t = t;
     const W = t.W, H = t.H;
-    const pos: number[] = [], nor: number[] = [], tileIdx: number[] = [], shade: number[] = [];
-    const idx: number[] = [];
+    // Skriv rett inn i forhåndsallokerte typede lister (raskere enn vanlige lister ved oppstart).
+    // Hver rute har høyst 1 + 6 + 6·4 + 6·4 hjørner og 6·3 + 6·6 + 6·6 indekser.
+    const maxV = W * H * 55, maxI = W * H * 90;
+    const pos = new Float32Array(maxV * 3), nor = new Float32Array(maxV * 3), tileIdx = new Uint32Array(maxV), shade = new Float32Array(maxV);
+    const idxBuf = new Uint32Array(maxI);
+    let nv = 0, ni = 0;
+    const idx = { push: (...v: number[]) => { for (const x of v) idxBuf[ni++] = x; } };
     const top = (i: number, j: number) => (i < 0 || j < 0 || i >= W || j >= H ? -1.2 : tileTop(t, j * W + i));
     this.jitter = new Float32Array(W * H);
     for (let k = 0; k < W * H; k++) this.jitter[k] = valueNoise((k % W) * 0.9, Math.floor(k / W) * 0.9, 3) * 0.5 + Math.random() * 0.5;
 
     const vert = (x: number, y: number, z: number, n: number[], k: number, sh: number) => {
-      pos.push(x, y, z);
-      nor.push(n[0], n[1], n[2]);
-      tileIdx.push(k);
-      shade.push(sh);
-      return pos.length / 3 - 1;
+      const o = nv * 3;
+      pos[o] = x; pos[o + 1] = y; pos[o + 2] = z;
+      nor[o] = n[0]; nor[o + 1] = n[1]; nor[o + 2] = n[2];
+      tileIdx[nv] = k;
+      shade[nv] = sh;
+      return nv++;
     };
     const UP = [0, 1, 0];
     // Lys på sidene etter hvilken vei de vender (sola står i sørvest, sett fra kameraet i sør)
@@ -244,14 +250,14 @@ export class TerrainMesh {
     }
 
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    this.colors = new Float32Array(pos.length);
+    g.setAttribute('position', new THREE.BufferAttribute(pos.slice(0, nv * 3), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor.slice(0, nv * 3), 3));
+    this.colors = new Float32Array(nv * 3);
     g.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
-    g.setIndex(idx.length > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+    g.setIndex(new THREE.BufferAttribute(idxBuf.slice(0, ni), 1));
     g.computeBoundingSphere();
-    this.vTile = new Uint32Array(tileIdx);
-    this.vShade = new Float32Array(shade);
+    this.vTile = tileIdx.slice(0, nv);
+    this.vShade = shade.slice(0, nv);
     this.tileSummer = new Float32Array(W * H * 3);
     this.tileWinter = new Float32Array(W * H * 3);
     this.snowSummer = new Uint8Array(W * H);
