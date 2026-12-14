@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { Terrain, T_SEA, T_LAND } from '../world/terrain';
+import { Terrain, T_SEA, T_LAKE, T_LAND } from '../world/terrain';
 import { llToWorld, WORLD_W, WORLD_H } from '../world/projection';
 import { hexCenter, worldToHex, hexDirs, HEX_CORNERS } from '../world/hex';
 import { clamp, lerp, mulberry32 } from '../world/noise';
-import { Decor, propMat, at } from './decor';
+import { Decor, propMat, at, windTime } from './decor';
+import { Life } from './life';
 import { houseBodyGeometry, roofGeometry, churchGeometry, pierGeometry, boatGeometry } from './town';
 import { TerrainMesh, surfaceY, surfaceAt, SEA_Y, Overlay } from './terrainMesh';
-import { plantModel, stationModel, marketModel, industryModel, craneModel, solidMat, pylonGeometry, PYLON, ModelInstance, Vox } from './models';
+import { plantModel, stationModel, stationInstance, marketModel, industryModel, craneModel, solidMat, pylonGeometry, PYLON, ModelInstance, Vox } from './models';
 import type { Game } from '../sim/game';
 import type { GNode, GLine } from '../sim/types';
 import { CITIES, MARKETS } from '../data/geo';
@@ -178,6 +179,9 @@ export class World {
 
     this.decor = new Decor(terrain, this.tmesh);
     this.scene.add(this.decor.group);
+    this.life = new Life(terrain);
+    this.life.blocked = (k) => this.decor.isOffBoard(k) || (this.game?.occ[k] ?? -1) >= 0;
+    this.scene.add(this.life.group);
     this.tmesh.recolor();
 
     window.addEventListener('resize', () => this.resize(container));
@@ -218,6 +222,7 @@ export class World {
     this.tmesh.setTints(new Map(cityNodes.map((n) => [n.j * this.terrain.W + n.i, '#c4b8a6'])));
     this.decor.setCities(cityNodes);
     this.decor.reset();
+    this.life.setFarms(this.decor.fieldTiles);
     const t = this.terrain;
     const palette = ['#f1efe9', '#f1efe9', '#b0413e', '#b0413e', '#e2c36b', '#c98f4b', '#8aa1b1', '#e9e2d0'];
     const slotsAll: CitySlot[] = [];
@@ -294,6 +299,12 @@ export class World {
     for (const m of [this.churches, this.piers]) { m.castShadow = true; m.receiveShadow = true; }
     this.scene.add(this.buildings, this.houses, this.roofs, this.lights, this.churches, this.piers);
     this.buildBoats();
+    // Folk i gatene: flere i store byer
+    this.life.setCities(this.cities.map((c) => {
+      const n = g.node(c.nodeId)!;
+      const [x, z] = hexCenter(n.i, n.j);
+      return { x, z, y: surfaceY(t, n.i, n.j), max: Math.round(clamp(2 + Math.sqrt(c.pop2020) * 0.45, 3, 16)) };
+    }));
     // glød
     const cvs = document.createElement('canvas');
     cvs.width = cvs.height = 64;
@@ -326,6 +337,8 @@ export class World {
       const p = popAt(def.pop, year);
       const frac = clamp(Math.sqrt(p / c.pop2020), 0.18, 1.15);
       c.visible = Math.min(c.slots.length, Math.ceil(c.slots.length * Math.min(1, frac)));
+      const ci = this.cities.indexOf(c);
+      this.life.setCityActive(ci, Math.max(1, Math.round(clamp(2 + Math.sqrt(c.pop2020) * 0.45, 3, 16) * c.visible / Math.max(1, c.slots.length))));
       for (let s = 0; s < c.slots.length; s++) {
         const sl = c.slots[s];
         const vis = s < c.visible;
@@ -362,6 +375,12 @@ export class World {
     for (let j = 0; j < t.H; j++)
       for (let i = 0; i < t.W; i++) {
         const k = j * t.W + i;
+        // Små båter på de store innsjøene også
+        if (t.type[k] === T_LAKE && rnd() < 0.12) {
+          const [x, z] = hexCenter(i, j);
+          this.boats.push({ x, z, yaw: 0, r: 0.22, sp: 0.06 * (rnd() < 0.5 ? 1 : -1), ph: rnd() * 6.28, moored: false, mesh: null });
+          continue;
+        }
         if (t.type[k] !== T_SEA || t.dLand[k] < 3 || t.dLand[k] > 9 || rnd() > 0.035) continue;
         const [x, z] = hexCenter(i, j);
         this.boats.push({ x, z, yaw: 0, r: 0.45 + rnd() * 0.4, sp: (0.08 + rnd() * 0.1) * (rnd() < 0.5 ? 1 : -1), ph: rnd() * 6.28, moored: false, mesh: null });
@@ -428,6 +447,9 @@ export class World {
 
   // ---------------------------------------------------------------- spillbrett
   private board: { x: number; z: number; r: number } | null = null;
+  private ghostSpin: THREE.Object3D | null = null;
+  private life!: Life;
+  private lifeHidden = false;
 
   /**
    * Begrens spillet til et lite brett (opplæringen). Rutene utenfor tones ned uten pynt,
@@ -491,7 +513,7 @@ export class World {
     const t = this.terrain;
     const isSea = t.type[n.j * t.W + n.i] === T_SEA;
     if (n.kind === 'plant') { inst = plantModel(n.ptype!); model = inst.group; }
-    else if (n.kind === 'station') model = stationModel();
+    else if (n.kind === 'station') { inst = stationInstance(); model = inst.group; }
     else if (n.kind === 'market') { const d = MARKETS.find((m) => m.id === n.ref)!; model = marketModel(d.flag, isSea); }
     else if (n.kind === 'industry') { inst = industryModel(g.indDef(n).kind); model = inst.group; }
     else model = new THREE.Group();
@@ -500,9 +522,28 @@ export class World {
     group.scale.setScalar(NODE_SCALE);
     const p = this.nodeTop(n);
     group.position.copy(p);
-    group.rotation.y = n.kind === 'plant' ? ((n.id * 1.7) % 4) * (Math.PI / 2) * 0 : 0;
+    if (inst?.spin) inst.spin.rotation.y = this.riverAngle(n.i, n.j);
     this.scene.add(group);
     return { group, model, inst, built: n.progress >= 1, ghost: false, upgrading: false };
+  }
+
+  /** Retningen elva renner gjennom ruta (vinkel for modellens +z), så dammen står på tvers av elva */
+  private riverAngle(i: number, j: number): number {
+    const t = this.terrain;
+    const bits = t.riverLinks[j * t.W + i];
+    const dirs: number[] = [];
+    for (let d = 0; d < 6; d++) if (bits & (1 << d)) dirs.push(d);
+    if (!dirs.length) return 0;
+    // Retning d peker mot kantmidtpunktet mellom hjørne d og d+1
+    const edge = (d: number) => {
+      const a = HEX_CORNERS[d], b = HEX_CORNERS[(d + 1) % 6];
+      return [a[0] + b[0], a[1] + b[1]];
+    };
+    const [x1, z1] = edge(dirs[0]);
+    if (dirs.length === 1) return Math.atan2(x1, z1);
+    // Elva går inn på én kant og ut på en annen: still dammen på tvers av snittretningen
+    const [x2, z2] = edge(dirs[1]);
+    return Math.atan2(x1 - x2, z1 - z2);
   }
 
   private setGhost(o: NodeObj, ghost: boolean) {
@@ -834,7 +875,10 @@ export class World {
       this.ghost = null;
       this.ghostKey = key;
       if (kind) {
-        this.ghost = kind === 'station' ? stationModel() : plantModel(kind).group;
+        const gi = kind === 'station' ? stationInstance() : plantModel(kind);
+        this.ghost = gi.group;
+        this.ghostSpin = gi.spin ?? null;
+        gi.anim?.(0, null, false);
         this.ghost.traverse((m) => {
           const mesh = m as THREE.Mesh;
           if (mesh.isMesh) mesh.material = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.6, depthWrite: false, emissive: new THREE.Color('#203040') });
@@ -845,6 +889,7 @@ export class World {
     }
     if (this.ghost) {
       const [x, z] = hexCenter(i, j);
+      if (this.ghostSpin) this.ghostSpin.rotation.y = this.riverAngle(i, j);
       this.ghost.position.set(x, surfaceY(this.terrain, i, j), z);
       this.ghost.traverse((m) => {
         const mesh = m as THREE.Mesh;
@@ -939,6 +984,9 @@ export class World {
     this.updateParticles(dt);
     this.updateBoats();
     this.tmesh.waterTime.value = this.time;
+    windTime.value = this.time;
+    this.life.winter = this.tmesh.blend;
+    if (!this.lifeHidden) this.life.update(this.time, this.camDistance());
     (this.tmesh.foam.material as THREE.MeshBasicMaterial).opacity = 0.42 + 0.16 * Math.sin(this.time * 1.1);
     this.selRing.rotation.y += dt * 0.6;
     (this.selRing.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.3 * Math.sin(this.time * 4);
@@ -966,6 +1014,7 @@ export class World {
       if (!n) continue;
       if (o.inst) {
         const running = n.progress >= 1 && ((n.out ?? 0) > 0.01 || (n.kind === 'industry' && (n.served ?? 0) > 0.1));
+        o.inst.anim?.(this.time, n, running);
         const sp = n.kind === 'plant' && n.cap ? clamp((n.out ?? 0) / n.cap, 0, 1) : 0;
         for (const r of o.inst.rotors) r.rotation.z -= dt * (n.progress >= 1 ? 0.6 + sp * 7 : 0);
         if (doSmoke && running && o.inst.smoke)
@@ -1057,6 +1106,8 @@ export class World {
     this.recolorTrees();
     const dim = ov !== 'none';
     this.decor.setVisible(!dim);
+    this.life.group.visible = !dim;
+    this.lifeHidden = dim;
   }
 
   render() {

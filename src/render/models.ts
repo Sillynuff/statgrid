@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { hexPlantModel, stationModelHex } from './plants';
+import { paint, at, merge, propMat } from './decor';
+import type { GNode } from '../sim/types';
 
 export const solidMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 export const ghostMat = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.45, depthWrite: false });
@@ -45,12 +48,22 @@ export interface ModelInstance {
   group: THREE.Group;
   rotors: THREE.Object3D[];
   smoke?: THREE.Vector3[];
+  /** Delen som dreies etter elva (elvekraftverk) */
+  spin?: THREE.Object3D;
+  /** Små animasjoner per ramme */
+  anim?: (t: number, n: GNode | null, running: boolean) => void;
 }
 
 function turbine(v: Vox | null, x: number, z: number, base: number, h = 1.7): THREE.Group {
   const g = new THREE.Group();
-  const tower = new Vox().box(0, 0, 0, 0.07, h, 0.07, '#f2f2ee').box(0, h - 0.02, 0.04, 0.1, 0.09, 0.2, '#e6e6e0').build();
-  g.add(new THREE.Mesh(tower, solidMat));
+  // Avsmalnende tårn med maskinhus, på en liten betongsokkel
+  const tower = cached(`tower-${h.toFixed(2)}`, () => merge([
+    paint(new THREE.CylinderGeometry(0.07, 0.08, 0.04, 6), '#c9c6bd', at(0, 0.02, 0)),
+    paint(new THREE.CylinderGeometry(0.022, 0.045, h, 7), '#f4f4f0', at(0, h / 2, 0)),
+    paint(new THREE.BoxGeometry(0.075, 0.075, 0.2), '#e8e8e2', at(0, h + 0.02, 0.04)),
+    paint(new THREE.ConeGeometry(0.04, 0.07, 6), '#dcdcd6', new THREE.Matrix4().compose(new THREE.Vector3(0, h + 0.03, 0.17), new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0)), new THREE.Vector3(1, 1, 1))),
+  ]));
+  g.add(new THREE.Mesh(tower, propMat));
   const rotor = new THREE.Group();
   const rg = cached('rotor', () => {
     // bladene stråler ut fra navet (bladet starter i origo og peker opp)
@@ -75,40 +88,12 @@ export function plantModel(type: string): ModelInstance {
   const group = new THREE.Group();
   const rotors: THREE.Object3D[] = [];
   let smoke: THREE.Vector3[] | undefined;
+  const hx = hexPlantModel(type);
+  if (hx) return { group: hx.group, rotors, smoke: hx.smoke, spin: hx.spin, anim: hx.anim };
   switch (type) {
-    case 'river': {
-      const geo = cached('river', () => new Vox()
-        .box(0, -0.3, -0.42, 0.95, 0.42, 0.42, '#3f8fc4') // inntak/elv
-        .box(0, -0.3, -0.16, 0.95, 0.5, 0.14, '#b9b5aa') // dam
-        .box(-0.32, -0.3, -0.16, 0.08, 0.56, 0.18, '#a8a398').box(0.32, -0.3, -0.16, 0.08, 0.56, 0.18, '#a8a398')
-        .box(0.05, -0.3, 0.17, 0.52, 0.44, 0.36, '#b8502f') // kraftstasjon (teglstein)
-        .box(0.05, 0.14, 0.17, 0.58, 0.08, 0.42, '#4b4b4f') // tak
-        .box(-0.12, 0.0, 0.36, 0.08, 0.12, 0.01, '#ffe7a0').box(0.05, 0.0, 0.36, 0.08, 0.12, 0.01, '#ffe7a0').box(0.22, 0.0, 0.36, 0.08, 0.12, 0.01, '#ffe7a0')
-        .box(-0.35, -0.3, 0.2, 0.18, 0.1, 0.4, '#7fc4ec') // utløp
-        .build());
-      group.add(new THREE.Mesh(geo, solidMat));
-      break;
-    }
-    case 'reservoir': {
-      const geo = cached('reservoir', () => {
-        const v = new Vox();
-        v.box(0, -0.2, -0.5, 1.5, 0.75, 0.75, '#2e7fb8'); // magasin
-        for (let s = -2; s <= 2; s++) {
-          const ang = s * 0.18;
-          v.box(Math.sin(ang) * 1.6 * 0.5 + s * 0.08, -0.2, -0.05 + (1 - Math.cos(ang)) * 0.6, 0.34, 0.95, 0.16, '#d4d0c6', [0, -ang, 0]);
-        }
-        v.box(0, 0.75, -0.05, 1.5, 0.05, 0.12, '#bdb8ad');
-        v.box(0.35, -0.2, 0.42, 0.48, 0.32, 0.34, '#e8e2d4').box(0.35, 0.12, 0.42, 0.52, 0.06, 0.38, '#5a5a60');
-        v.box(-0.05, -0.2, 0.25, 0.07, 0.5, 0.35, '#55606b', [0.5, 0, 0]).box(0.12, -0.2, 0.25, 0.07, 0.5, 0.35, '#55606b', [0.5, 0, 0]);
-        v.box(-0.4, -0.2, 0.45, 0.5, 0.08, 0.3, '#7fc4ec');
-        return v.build();
-      });
-      group.add(new THREE.Mesh(geo, solidMat));
-      break;
-    }
     case 'wind': {
       const pos: [number, number][] = [[-0.35, -0.25], [0.35, -0.3], [0, 0.3], [-0.45, 0.45], [0.48, 0.32]];
-      for (const [x, z] of pos) { const t = turbine(null, x, z, 0, 1.5 + Math.random() * 0.3); group.add(t); rotors.push(t.userData.rotor); }
+      for (const [x, z] of pos) { const t = turbine(null, x, z, 0, 1.5 + Math.round(Math.random() * 3) / 10); group.add(t); rotors.push(t.userData.rotor); }
       break;
     }
     case 'offshore': {
@@ -120,43 +105,17 @@ export function plantModel(type: string): ModelInstance {
       group.add(new THREE.Mesh(cached('owsub', () => new Vox().box(0, -0.3, 0, 0.1, 0.5, 0.1, '#f2c230').box(0, 0.2, 0, 0.36, 0.2, 0.3, '#e9e9e9').build()), solidMat));
       break;
     }
-    case 'solar': {
-      const geo = cached('solar', () => {
-        const v = new Vox();
-        for (let r = -1; r <= 1; r++)
-          for (let c = -1; c <= 1; c++) {
-            v.box(c * 0.3, 0, r * 0.28, 0.02, 0.08, 0.02, '#888');
-            v.box(c * 0.3, 0.08, r * 0.28, 0.26, 0.025, 0.2, '#22427a', [-0.45, 0, 0]);
-          }
-        return v.build();
-      });
-      group.add(new THREE.Mesh(geo, solidMat));
-      break;
-    }
-    case 'gas': {
-      const geo = cached('gas', () => new Vox()
-        .box(0, 0, 0.1, 0.8, 0.38, 0.5, '#c7c9cc').box(0, 0.38, 0.1, 0.84, 0.05, 0.54, '#7d8288')
-        .box(-0.25, 0, -0.32, 0.13, 1.1, 0.13, '#efefef').box(-0.25, 0.85, -0.32, 0.14, 0.1, 0.14, '#cc3333')
-        .box(0.05, 0, -0.32, 0.13, 1.1, 0.13, '#efefef').box(0.05, 0.85, -0.32, 0.14, 0.1, 0.14, '#cc3333')
-        .box(0.32, 0, -0.32, 0.22, 0.3, 0.22, '#dfe6ea').build());
-      group.add(new THREE.Mesh(geo, solidMat));
-      smoke = [new THREE.Vector3(-0.25, 1.15, -0.32), new THREE.Vector3(0.05, 1.15, -0.32)];
-      break;
-    }
   }
   return { group, rotors, smoke };
 }
 
+export function stationInstance(): ModelInstance {
+  const s = stationModelHex();
+  return { group: s.group, rotors: [], anim: s.anim };
+}
+
 export function stationModel(): THREE.Group {
-  const geo = cached('station', () => new Vox()
-    .box(0, 0, 0, 0.7, 0.04, 0.7, '#a9aaa6')
-    .box(-0.15, 0.04, -0.1, 0.2, 0.2, 0.18, '#5b6066').box(0.15, 0.04, -0.1, 0.2, 0.2, 0.18, '#5b6066')
-    .box(-0.25, 0.04, 0.22, 0.04, 0.42, 0.04, '#9aa0a6').box(0.25, 0.04, 0.22, 0.04, 0.42, 0.04, '#9aa0a6').box(0, 0.42, 0.22, 0.56, 0.04, 0.04, '#9aa0a6')
-    .box(-0.36, 0.04, 0, 0.02, 0.12, 0.72, '#cfcfcf').box(0.36, 0.04, 0, 0.02, 0.12, 0.72, '#cfcfcf')
-    .build());
-  const g = new THREE.Group();
-  g.add(new THREE.Mesh(geo, solidMat));
-  return g;
+  return stationInstance().group;
 }
 
 export function marketModel(flag: string[], sea: boolean): THREE.Group {

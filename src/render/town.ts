@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { paint, at, merge } from './decor';
 
 /** Saltak: prisme med mønet langs z. Grunnflate 1 × 1 ved y = 0, møne i høyde 1. */
-function prism(color: string, m: THREE.Matrix4): THREE.BufferGeometry {
+export function prism(color: string, m: THREE.Matrix4): THREE.BufferGeometry {
   const L = -0.5, R = 0.5, B = -0.5, F = 0.5;
   // prettier-ignore
   const p = [

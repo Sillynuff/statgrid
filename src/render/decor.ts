@@ -10,6 +10,31 @@ import { surfaceY, TerrainMesh } from './terrainMesh';
 /** Flate fasetter gir det "utskårne" lavpoly-preget */
 export const propMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
 
+/** Tid for vinden i trærne (oppdateres av verden hver ramme) */
+export const windTime = { value: 0 };
+/**
+ * Trær og busker svaier svakt. Utslaget øker med høyden over bakken, og hver instans
+ * får sin egen fase ut fra posisjonen, så skogen ikke beveger seg i takt.
+ */
+export const swayMat = propMat.clone();
+swayMat.onBeforeCompile = (sh) => {
+  sh.uniforms.uTime = windTime;
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nuniform float uTime;')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      #ifdef USE_INSTANCING
+        vec3 ip = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+      #else
+        vec3 ip = vec3(0.0);
+      #endif
+      float hgt = max(position.y - 0.08, 0.0);
+      float ph = ip.x * 0.8 + ip.z * 0.6;
+      float gust = 0.55 + 0.45 * sin(uTime * 0.35 + ip.x * 0.07 + ip.z * 0.05);
+      transformed.x += sin(uTime * 1.7 + ph) * hgt * 0.13 * gust;
+      transformed.z += cos(uTime * 1.3 + ph * 1.3) * hgt * 0.09 * gust;`);
+};
+swayMat.customProgramCacheKey = () => 'sway';
+
 const tmpM = new THREE.Matrix4();
 const tmpQ = new THREE.Quaternion();
 const tmpV = new THREE.Vector3();
@@ -75,7 +100,7 @@ class Layer {
   private snowW: number[] = [];
   private force: number[] = [];
   private hidden = new Set<number>();
-  constructor(private geo: THREE.BufferGeometry, private shadow = true) {}
+  constructor(private geo: THREE.BufferGeometry, private shadow = true, private mat: THREE.Material = propMat) {}
 
   add(m: THREE.Matrix4, k: number, col: THREE.Color, snowW = 0.6, force = 0) {
     this.base.push(m.clone()); this.tiles.push(k); this.cols.push(col); this.snowW.push(snowW); this.force.push(force);
@@ -83,7 +108,7 @@ class Layer {
 
   finish(parent: THREE.Object3D) {
     const n = this.base.length;
-    this.mesh = new THREE.InstancedMesh(this.geo, propMat, Math.max(1, n));
+    this.mesh = new THREE.InstancedMesh(this.geo, this.mat, Math.max(1, n));
     this.mesh.count = n;
     this.mesh.castShadow = this.shadow;
     this.mesh.receiveShadow = true;
@@ -143,13 +168,14 @@ export class Decor {
   group = new THREE.Group();
   private layers: Layer[];
   private fields: Layer | null = null;
-  private fieldTiles = new Set<number>();
+  fieldTiles = new Set<number>();
   private offBoard = new Set<number>();
+  isOffBoard(k: number) { return this.offBoard.has(k); }
 
   constructor(private t: Terrain, private tmesh: TerrainMesh) {
     const L = {
-      pine: new Layer(GEO.pine()), leafy: new Layer(GEO.leafy()), peak: new Layer(GEO.peak()),
-      cap: new Layer(GEO.cap(), false), rock: new Layer(GEO.rock()), bush: new Layer(GEO.bush()),
+      pine: new Layer(GEO.pine(), true, swayMat), leafy: new Layer(GEO.leafy(), true, swayMat), peak: new Layer(GEO.peak()),
+      cap: new Layer(GEO.cap(), false), rock: new Layer(GEO.rock()), bush: new Layer(GEO.bush(), true, swayMat),
     };
     this.layers = Object.values(L);
     const rnd = mulberry32(7);
