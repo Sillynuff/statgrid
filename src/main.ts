@@ -1,6 +1,8 @@
 import './ui/style.css';
 import { mark, report } from './perf';
+import { initScale } from './ui/scale';
 mark('skript lastet');
+initScale();
 import { generateTerrain, Terrain } from './world/terrain';
 import { World, MapMode } from './render/world';
 import type { Game } from './sim/game';

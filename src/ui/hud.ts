@@ -142,16 +142,16 @@ export class HUD {
       const s = PLANTS[t];
       const unlocked = g.isUnlockedPlant(t);
       const cap = g.plantCap(t);
-      html = `<div class="tt">${s.icon} ${s.name}</div><div style="max-width:260px;color:#c9d5e6;margin-bottom:4px">${s.desc}</div>
+      html = `<div class="tt">${s.icon} ${s.name}</div><div style="max-width:16.25rem;color:#c9d5e6;margin-bottom:0.25rem">${s.desc}</div>
         ${unlocked ? `<div class="row"><span>Kapasitet</span><b>${fmt(cap)} MW</b></div><div class="row"><span>Pris</span><b>ca. ${fmt(cap * s.costPerMW[s.costPerMW.length - 1][1] * g.costMult())} MNOK</b></div><div class="row"><span>Byggetid</span><b>${s.buildWeeks} uker</b></div>` : `<div class="err">🔒 Tilgjengelig fra ${s.unlock}</div>`}`;
     } else if (key.startsWith('line:')) {
       const v = key.slice(5) as Voltage;
       const s = LINES[v];
       const unlocked = g.isUnlockedLine(v);
-      html = `<div class="tt" style="color:${s.color}">${s.name}</div><div style="max-width:260px;color:#c9d5e6;margin-bottom:4px">${s.desc}</div>
+      html = `<div class="tt" style="color:${s.color}">${s.name}</div><div style="max-width:16.25rem;color:#c9d5e6;margin-bottom:0.25rem">${s.desc}</div>
         ${unlocked ? `<div class="row"><span>Kapasitet</span><b>${fmt(g.lineCap(v))} MW</b></div><div class="row"><span>Maks lengde</span><b>${fmt(s.maxTiles * 7)} km</b></div><div class="row"><span>Tap ved full last</span><b>${s.lossPct} % per 100 km</b></div>` : `<div class="err">🔒 Tilgjengelig fra ${s.unlock}</div>`}`;
     } else if (key === 'demolish') {
-      html = `<div class="tt">🧨 Riv</div><div style="max-width:240px;color:#c9d5e6">Fjern linjer, stasjoner eller kraftverk. Du får tilbake 20 % (60 % hvis det ikke er ferdigbygd).</div>`;
+      html = `<div class="tt">🧨 Riv</div><div style="max-width:15rem;color:#c9d5e6">Fjern linjer, stasjoner eller kraftverk. Du får tilbake 20 % (60 % hvis det ikke er ferdigbygd).</div>`;
     }
     const rect = el.getBoundingClientRect();
     this.tooltip.innerHTML = html;
@@ -284,7 +284,7 @@ export class HUD {
     let html = '';
     if (ov !== 'none') {
       const names: Record<string, string> = { river: '🌊 Elver med fall', hydro: '💧 Vannkraftpotensial', wind: '🌬️ Vindressurs', offshore: '🌊 Havvind-ressurs', solar: '☀️ Solinnstråling', coast: '🔥 Kysttomter nær gassterminal' };
-      html = `<div class="panel"><b>${names[ov]}</b><div class="heat"></div><div style="display:flex;justify-content:space-between;color:var(--muted);font-size:11px"><span>Dårlig</span><span>Utmerket</span></div></div>`;
+      html = `<div class="panel"><b>${names[ov]}</b><div class="heat"></div><div style="display:flex;justify-content:space-between;color:var(--muted);font-size:0.6875rem"><span>Dårlig</span><span>Utmerket</span></div></div>`;
     } else if (app.world.mapMode === 'load') {
       html = `<div class="panel"><b>Linjebelastning</b>
         <div class="legend-row"><i style="background:#5ee06a"></i>Under 70 %</div>
@@ -297,8 +297,8 @@ export class HUD {
       html = `<div class="panel"><b>N-1-analyse (vinterlast)</b>
         <div class="legend-row"><i style="background:#ff8a1f"></i>Kritisk linje (${crit})</div>
         <div class="legend-row"><i style="background:#5ee06a"></i>Utfall tåles</div>
-        <div style="margin-top:4px">🛡️ ${ok} sikre · ⚠️ ${risk} sårbare kunder</div>
-        <div style="color:var(--muted);font-size:11px;max-width:220px;margin-top:3px">Hvis en kritisk linje faller ut, mister noen kunder strømmen. Bygg alternative veier (masket nett).</div></div>`;
+        <div style="margin-top:0.25rem">🛡️ ${ok} sikre · ⚠️ ${risk} sårbare kunder</div>
+        <div style="color:var(--muted);font-size:0.6875rem;max-width:13.75rem;margin-top:0.1875rem">Hvis en kritisk linje faller ut, mister noen kunder strømmen. Bygg alternative veier (masket nett).</div></div>`;
     } else {
       html = `<div class="panel" style="opacity:.9"><b>Spenningsnivå</b>${ALL_VOLTAGES.filter((v) => app.game.isUnlockedLine(v)).map((v) => `<div class="legend-row"><i style="background:${LINES[v].color}"></i>${LINES[v].short}</div>`).join('')}</div>`;
     }
@@ -324,7 +324,7 @@ export class HUD {
       }
       html += `<div class="timebar">Tid igjen: til ${ch.endYear}<div class="pb"><i style="width:${Math.min(100, done * 100).toFixed(1)}%"></i></div></div>`;
       const { mainDone } = g.chapterProgress();
-      if (mainDone) html += `<div style="margin-top:8px;font-size:12px;color:var(--good);font-weight:800">✓ Hovedmålene er nådd! Spill videre til ${ch.endYear} for flere stjerner, eller spol fram med ▶▶▶.</div>`;
+      if (mainDone) html += `<div style="margin-top:0.5rem;font-size:0.75rem;color:var(--good);font-weight:800">✓ Hovedmålene er nådd! Spill videre til ${ch.endYear} for flere stjerner, eller spol fram med ▶▶▶.</div>`;
     } else {
       const T = g.totals;
       const st = g.state;
@@ -483,7 +483,7 @@ export class HUD {
     this.forecastKey = key;
     let body = '';
     if (!this.forecastOpen) body = '';
-    else if (!any) body = '<div style="font-size:12px;color:var(--muted);margin-top:6px">Bygg et kraftverk og koble til en by, så ser du prognosen her.</div>';
+    else if (!any) body = '<div style="font-size:0.75rem;color:var(--muted);margin-top:0.375rem">Bygg et kraftverk og koble til en by, så ser du prognosen her.</div>';
     else {
       const W = 290, H = 92, bw = W / data.length;
       let bars = '';
@@ -546,11 +546,11 @@ export class HUD {
         : firstDeficit === 0
           ? `<span style="color:var(--bad)">⚠️ Underskudd nå: ${fmtMW(data[0].deficit)} mangler.</span>`
           : `<span style="color:var(--warn)">⚠️ Underskudd ventet i ${data[firstDeficit].label} (${fmtMW(data[firstDeficit].deficit)}). Du har ca. ${Math.round((firstDeficit * 52) / 12)} uker på deg.</span>`;
-      body = `<svg width="100%" viewBox="0 0 ${W} ${H}" style="display:block;margin-top:6px">${bars}</svg>
-        <div style="display:flex;flex-wrap:wrap;gap:3px 8px;font-size:10px;color:var(--muted);margin:2px 0 4px"><span><i style="display:inline-block;width:10px;height:8px;background:#3de0ff;border-radius:2px"></i> elv</span><span><i style="display:inline-block;width:10px;height:8px;background:#4f7dff;border-radius:2px"></i> magasin</span><span><i style="display:inline-block;width:10px;height:8px;background:#b58cff;border-radius:2px"></i> annet</span><span><i style="display:inline-block;width:10px;height:8px;background:#ff5d5d;border-radius:2px"></i> mangler</span><span><i style="display:inline-block;width:10px;height:8px;background:#8a97ad;border-radius:2px"></i> frakoblet</span><span><i style="display:inline-block;width:10px;height:3px;background:#ffd23f;vertical-align:middle"></i> forbruk</span></div>
-        <div style="font-size:12px;font-weight:700">${msg}</div>${why ? `<div style="font-size:11.5px;color:#c9d6ea;margin-top:5px;line-height:1.4">${why}</div>` : ''}`;
+      body = `<svg width="100%" viewBox="0 0 ${W} ${H}" style="display:block;margin-top:0.375rem">${bars}</svg>
+        <div style="display:flex;flex-wrap:wrap;gap:0.1875rem 0.5rem;font-size:0.625rem;color:var(--muted);margin:2px 0 0.25rem"><span><i style="display:inline-block;width:0.625rem;height:0.5rem;background:#3de0ff;border-radius:2px"></i> elv</span><span><i style="display:inline-block;width:0.625rem;height:0.5rem;background:#4f7dff;border-radius:2px"></i> magasin</span><span><i style="display:inline-block;width:0.625rem;height:0.5rem;background:#b58cff;border-radius:2px"></i> annet</span><span><i style="display:inline-block;width:0.625rem;height:0.5rem;background:#ff5d5d;border-radius:2px"></i> mangler</span><span><i style="display:inline-block;width:0.625rem;height:0.5rem;background:#8a97ad;border-radius:2px"></i> frakoblet</span><span><i style="display:inline-block;width:0.625rem;height:0.1875rem;background:#ffd23f;vertical-align:middle"></i> forbruk</span></div>
+        <div style="font-size:0.75rem;font-weight:700">${msg}</div>${why ? `<div style="font-size:0.7188rem;color:#c9d6ea;margin-top:0.3125rem;line-height:1.4">${why}</div>` : ''}`;
     }
-    this.forecast.innerHTML = `<button class="collapse-btn" data-act="fc">${this.forecastOpen ? '▲' : '▼'}</button><div class="era">Prognose · neste 12 måneder</div><h3 style="font-size:14px">📈 Kraftbalanse</h3>${body}`;
+    this.forecast.innerHTML = `<button class="collapse-btn" data-act="fc">${this.forecastOpen ? '▲' : '▼'}</button><div class="era">Prognose · neste 12 måneder</div><h3 style="font-size:0.875rem">📈 Kraftbalanse</h3>${body}`;
     this.forecast.querySelector('[data-act="fc"]')!.addEventListener('click', () => { this.forecastOpen = !this.forecastOpen; this.forecastKey = ''; this.renderForecast(); });
   }
 

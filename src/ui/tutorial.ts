@@ -1,4 +1,5 @@
 import type { App } from '../main';
+import { rem } from './scale';
 import { h } from './dom';
 import { sfx } from '../audio';
 import { hexCenter } from '../world/hex';
@@ -112,7 +113,8 @@ export class Tutorial {
       this.idx < this.steps.length - 1 ? h('button', { class: 'btn', onclick: () => this.skip() }, 'Hopp over') : null,
       s.button ? h('button', { class: 'btn primary', onclick: () => { sfx.click(); this.next(); } }, s.button) : null,
     );
-    this.el = h('div', { id: 'coach' }, h('div', { class: 'step' }, `Opplæring ${this.idx + 1}/${this.steps.length}`), h('div', { html: typeof s.text === 'function' ? s.text(this.app) : s.text }), btns);
+    const prog = h('span', { class: 'prog' }, h('i', { style: { width: `${((this.idx + 1) / this.steps.length) * 100}%` } }));
+    this.el = h('div', { id: 'coach' }, h('div', { class: 'step' }, `Opplæring ${this.idx + 1}/${this.steps.length}`, prog), h('div', { html: typeof s.text === 'function' ? s.text(this.app) : s.text }), btns);
     document.getElementById('hud')!.append(this.el);
     const tgt = s.target?.();
     if (tgt) { tgt.classList.add('coach-target'); this.highlighted = tgt; }
@@ -123,16 +125,28 @@ export class Tutorial {
     if (!this.el) return;
     const s = this.steps[this.idx];
     const tgt = s?.target?.();
+    // Plasser vinduet ved siden av det det peker på, ellers øverst ved siden av verktøylinja, alltid helt synlig
+    const u = rem();
+    const W = window.innerWidth, H = window.innerHeight;
+    const me = this.el.getBoundingClientRect();
+    const bar = document.getElementById('toolbar')?.getBoundingClientRect();
+    const top0 = (document.getElementById('topbar')?.getBoundingClientRect().bottom ?? 4 * u) + 1.5 * u;
+    let x: number, y: number;
     if (tgt) {
       const r = tgt.getBoundingClientRect();
-      if (r.left < 120) { this.el.style.left = `${r.right + 24}px`; this.el.style.top = `${Math.max(80, r.top - 10)}px`; }
-      else { this.el.style.left = `${Math.max(20, r.left - 40)}px`; this.el.style.top = `${r.bottom + 18}px`; }
-      this.el.style.bottom = '';
+      // Peker det på noe i verktøylinja, legges vinduet ved siden av hele linja så det ikke dekker andre verktøy
+      const inBar = bar && r.left >= bar.left - 1 && r.right <= bar.right + 1;
+      if (inBar || r.left < W * 0.2) { x = (inBar ? bar!.right : r.right) + 1.6 * u; y = r.top - 0.6 * u; }
+      else { x = r.left - 2.5 * u; y = r.bottom + 1.2 * u; if (y + me.height > H - u) y = r.top - me.height - 1.2 * u; }
     } else {
-      this.el.style.left = '120px';
-      this.el.style.top = '';
-      this.el.style.bottom = '70px';
+      x = (bar ? bar.right : 5 * u) + 2 * u;
+      y = top0;
     }
+    x = Math.min(Math.max(u, x), W - me.width - u);
+    y = Math.min(Math.max(top0 - 0.5 * u, y), H - me.height - u);
+    this.el.style.left = `${x}px`;
+    this.el.style.top = `${y}px`;
+    this.el.style.bottom = '';
   }
 
   next() {

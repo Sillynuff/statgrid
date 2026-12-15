@@ -1,4 +1,5 @@
 import type { App } from '../main';
+import { TEXT_SIZES, textSize, setTextSize, TextSize } from './scale';
 import { h, fmt, esc } from './dom';
 import { CHAPTERS } from '../sim/campaign';
 import { sfx } from '../audio';
@@ -106,7 +107,7 @@ export class Modals {
       h('div', { class: 'subhead' }, 'Nytt i denne perioden'),
       h('div', { class: 'chips' }, ...c.unlocks.map((u) => h('span', { class: 'chip' }, u))),
       h('div', { class: 'factbox' }, '💡 ', c.fact),
-      idx > 0 ? h('p', { style: { fontSize: '13px', color: 'var(--muted)' } }, `Du får ${fmt(c.grant)} MNOK i statlig bevilgning for å komme i gang.`) : null,
+      idx > 0 ? h('p', { style: { fontSize: '0.8125rem', color: 'var(--muted)' } }, `Du får ${fmt(c.grant)} MNOK i statlig bevilgning for å komme i gang.`) : null,
       h('div', { class: 'row' }, h('button', { class: 'btn primary big', onclick: () => { sfx.click(); this.close(); onStart(); } }, 'Til verks! ⚡')),
     ));
   }
@@ -157,14 +158,21 @@ export class Modals {
     const app = this.app;
     const prevSpeed = app.speed;
     app.setSpeed(0);
-    this.open(h('div', { class: 'modal', style: { width: 'min(420px, 92vw)' } },
+    this.open(h('div', { class: 'modal', style: { width: 'min(26.25rem, 92vw)' } },
       h('h2', {}, '⏸ Pause'),
-      h('div', { class: 'mbtns', style: { display: 'grid', gap: '8px' } },
+      h('div', { class: 'mbtns', style: { display: 'grid', gap: '0.5rem' } },
         h('button', { class: 'btn primary', onclick: () => { this.close(); app.setSpeed(prevSpeed); } }, 'Fortsett'),
         h('button', { class: 'btn', onclick: () => { app.save(); app.hud.toast('💾', 'Spillet er lagret', '', 'good', 1800); this.close(); } }, '💾 Lagre'),
         h('button', { class: 'btn', onclick: () => this.help() }, '❓ Slik spiller du'),
-        h('label', { class: 'btn', style: { display: 'flex', gap: '8px', alignItems: 'center', cursor: 'pointer' } }, (() => { const cb = h('input', { type: 'checkbox' }) as HTMLInputElement; cb.checked = app.world.fxEnabled; cb.addEventListener('change', () => app.world.setFx(cb.checked)); return cb; })(), 'Grafikkeffekter (glød og miniatyrpreg)'),
-        h('label', { class: 'btn', style: { display: 'flex', gap: '8px', alignItems: 'center', cursor: 'pointer' } }, (() => { const cb = h('input', { type: 'checkbox' }) as HTMLInputElement; cb.checked = app.autoPause; cb.addEventListener('change', () => app.setAutoPause(cb.checked)); return cb; })(), 'Pause og forklar ved viktige hendelser'),
+        h('label', { class: 'btn', style: { display: 'flex', gap: '0.5rem', alignItems: 'center', justifyContent: 'space-between', cursor: 'default' } }, 'Tekststørrelse', (() => {
+          const sel = h('select', { class: 'sel' }) as HTMLSelectElement;
+          for (const t of TEXT_SIZES) sel.append(h('option', { value: t.id }, t.label));
+          sel.value = textSize();
+          sel.addEventListener('change', () => setTextSize(sel.value as TextSize));
+          return sel;
+        })()),
+        h('label', { class: 'btn', style: { display: 'flex', gap: '0.5rem', alignItems: 'center', cursor: 'pointer' } }, (() => { const cb = h('input', { type: 'checkbox' }) as HTMLInputElement; cb.checked = app.world.fxEnabled; cb.addEventListener('change', () => app.world.setFx(cb.checked)); return cb; })(), 'Grafikkeffekter (glød og miniatyrpreg)'),
+        h('label', { class: 'btn', style: { display: 'flex', gap: '0.5rem', alignItems: 'center', cursor: 'pointer' } }, (() => { const cb = h('input', { type: 'checkbox' }) as HTMLInputElement; cb.checked = app.autoPause; cb.addEventListener('change', () => app.setAutoPause(cb.checked)); return cb; })(), 'Pause og forklar ved viktige hendelser'),
         app.game.state.mode === 'campaign' ? h('button', { class: 'btn', onclick: () => { this.close(); app.loadChapterSnapshot(app.game.state.chapter); } }, '↺ Start kapittelet på nytt') : null,
         app.game.state.mode === 'tutorial' ? h('button', { class: 'btn', onclick: () => { this.close(); app.newTutorial(); } }, '↺ Start opplæringen på nytt') : null,
         h('button', { class: 'btn', onclick: () => { app.save(); app.toMenu(); } }, app.game.state.mode === 'tutorial' ? '🏠 Til hovedmenyen' : '🏠 Lagre og gå til hovedmenyen'),
@@ -176,7 +184,7 @@ export class Modals {
   tutorialComplete() {
     const app = this.app;
     app.setSpeed(0);
-    this.open(h('div', { class: 'modal', style: { width: 'min(520px, 92vw)' } },
+    this.open(h('div', { class: 'modal', style: { width: 'min(32.5rem, 92vw)' } },
       h('div', { class: 'era' }, 'Opplæring fullført'),
       h('h1', {}, '🎓 Du kan det grunnleggende!'),
       h('p', { html: 'Du har bygd kraftverk, koblet byer sammen i ett nett og sørget for strøm gjennom vinteren. Det er kjernen i hele spillet.<br><br>I kampanjen venter hele Norge, 150 år med krafthistorie, industrikunder, nye spenningsnivåer, utenlandsforbindelser og uvær som slår ut linjer.' }),
@@ -188,7 +196,7 @@ export class Modals {
   }
 
   confirm(title: string, text: string, ok: string, onOk: () => void) {
-    this.open(h('div', { class: 'modal', style: { width: 'min(440px, 92vw)' } },
+    this.open(h('div', { class: 'modal', style: { width: 'min(27.5rem, 92vw)' } },
       h('h2', {}, title), h('p', {}, text),
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => this.close() }, 'Avbryt'), h('button', { class: 'btn danger', onclick: () => { this.close(); onOk(); } }, ok)),
     ), { dismiss: true });
@@ -197,7 +205,7 @@ export class Modals {
   help() {
     const inGame = !!this.app.game && !document.querySelector('.menu');
     const sec = (t: string, ...ps: string[]) => h('div', {}, h('h4', {}, t), ...ps.map((p) => h('p', { html: p })));
-    this.open(h('div', { class: 'modal', style: { width: 'min(860px, 94vw)' } },
+    this.open(h('div', { class: 'modal', style: { width: 'min(53.75rem, 94vw)' } },
       h('h1', {}, 'Slik spiller du'),
       h('div', { class: 'help-grid' },
         sec('🎯 Målet', 'Bygg kraftverk og linjer slik at byer og industri får strøm – hele året, også når det stormer. Følg målene i panelet til høyre.'),
