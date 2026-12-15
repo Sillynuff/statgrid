@@ -168,6 +168,9 @@ const hasLine = (a: App, ref: string) => {
   const n = a.game.nodeByRef(ref);
   return !!n && a.game.state.lines.some((l) => l.a === n.id || l.b === n.id);
 };
+/** Legg bort verktøyet (linjeverktøyet er fortsatt aktivt etter at en linje er bygd), så et klikk på kartet
+ *  velger det man klikker på i stedet for å starte en ny linje. */
+const putToolAway = (a: App) => { if (a.tools.mode.kind !== 'none') a.tools.cancel(); };
 const reservoir = (a: App) => a.game.state.nodes.find((n) => n.ptype === 'reservoir');
 
 /**
@@ -207,7 +210,7 @@ function boardSteps(tut: Tutorial): Step[] {
     },
     {
       text: '💡 <b>Lyset er tent i Kongsberg!</b><br><br>Klikk på <b>Kongsberg</b> for å se hvor mye strøm byen bruker og hvor mye den får.',
-      onEnter: () => sfx.objective(),
+      onEnter: (a) => { putToolAway(a); sfx.objective(); },
       done: (a) => a.selection?.node?.ref === 'kongsberg',
     },
     {
@@ -237,7 +240,7 @@ function boardSteps(tut: Tutorial): Step[] {
           + (spare > 0.05 ? ` Akkurat nå har kraftverkene dine <b>${nf(spare)} MW</b> ledig. Det står i <b>reserve</b> til forbruket øker.` : ' Akkurat nå trengs alt kraftverkene dine kan gi.')
           + '<br><br>Klikk på et av <b>kraftverkene</b> for å se hvor mye det produserer, og hvor mye det har ledig.';
       },
-      onEnter: (a) => { a.game.state.flags.reserveExplained = true; sfx.objective(); },
+      onEnter: (a) => { putToolAway(a); a.game.state.flags.reserveExplained = true; sfx.objective(); },
       done: (a) => a.selection?.node?.kind === 'plant',
     },
     {
